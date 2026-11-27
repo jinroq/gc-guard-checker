@@ -142,7 +142,9 @@ gc-guard-check: rb_home_dir_of: pointer derived from %3 is used at .../include/r
 
 Locations come from debug info, so a use inlined from a header (here `memcpy`
 via `MEMCPY`) points into the header. `%3` is the `VALUE` in the IR, which is
-kept in `out/<file>.ll`.
+kept in `out/<file>.ll`. A report not confirmed on one path (see Triaging
+reports) has `[unconfirmed]` before `[origin=...]`, which always ends the
+line; the summary counts them.
 
 `origin` tells where `v` comes from and is useful for triage:
 
@@ -237,9 +239,12 @@ False reports:
   not tracked, and `v` there does not count.
 - A call receiving the address of a slot holding `v` is taken to store
   another value there when it returns, as `rb_string_value(&v)` does after
-  converting, unless it only reads through its arguments (`readonly`, or a
-  function of CRuby taking `const VALUE *argv`). A function storing there
-  before triggering GC is not seen.
+  converting, unless it only reads the argument (`readonly`, or `argv` of a
+  function of CRuby taking `const VALUE *argv`). The address is followed
+  through GEPs, phis, selects, casts, pointer variables and integers
+  (`(VALUE)&v` as the data of a callback), but not once stored to memory
+  other than an alloca. A function storing there before triggering GC is not
+  seen.
 - The confirmation on one path gives up, keeping the report, beyond 64 values
   that are `v` or derived from it, 32 slots, 8 values `v` is made from as is
   (`v = rb_io_taint_check(x)`, counting `v`), 200000 blocks scanned for a call,

@@ -165,10 +165,11 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   def test_report_not_confirmed_on_one_path_is_marked
-    reports = analyze("path_confirmation_edges.c").lines
+    reports = analyze("path_confirmation_edges.c").lines.grep(REPORT_RE)
+    refute_empty(reports)
     unconfirmed = reports.select { |l| l.include?("[unconfirmed]") }.map { |l| l[REPORT_RE, 1] }
     assert_equal(["bad_kept_over_tracking_limit"], unconfirmed.uniq)
-    assert(reports.all? { |l| l.end_with?("]\n") && l =~ /\[origin=[a-z]+\]$/ })
+    assert(reports.all? { |l| l =~ / (\[unconfirmed\] )?\[origin=[a-z]+\]$/ })
   end
 
   def test_addresses_of_slots

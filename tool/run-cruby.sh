@@ -91,6 +91,7 @@ echo "$(wc -l <"$OUT/reports.txt") reports in $OUT/reports.txt" >&2
 for origin in call loaded argument other; do
     printf '  %-8s %s\n' "$origin" "$(grep -c "\[origin=$origin\]\$" "$OUT/reports.txt" || true)" >&2
 done
+printf '  %-8s %s\n' "(unconfirmed)" "$(grep -c '\[unconfirmed\] \[origin=' "$OUT/reports.txt" || true)" >&2
 
 uncompiled=$(cat "$OUT"/*.uncompiled 2>/dev/null || true)
 if [ -n "$uncompiled" ]; then
