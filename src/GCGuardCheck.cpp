@@ -7,6 +7,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -574,17 +575,6 @@ SmallPtrSet<Value *, 8> collectHolders(Value *Slot) {
   return Holders;
 }
 
-SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot) {
-  SmallVector<StoreInst *, 8> Stores;
-  for (Value *H : collectHolders(Slot)) {
-    if (resolveSlot(H) != Slot)
-      continue;
-    for (User *U : H->users())
-      if (auto *SI = dyn_cast<StoreInst>(U); SI && SI->getPointerOperand() == H)
-        Stores.push_back(SI);
-  }
-  return Stores;
-}
 
 // Whether the address of the slot escapes (is passed to an asm or a call, or
 // stored to memory). RB_GC_GUARD(v) passes it to an asm. The address may be
@@ -608,6 +598,14 @@ bool isEscaped(AllocaInst *Slot) {
       if (isa<GetElementPtrInst, PHINode, SelectInst, BitCastInst,
               AddrSpaceCastInst>(U))
         Worklist.push_back(U);
+      // As an integer (rb_protect(func, (VALUE)&v, &state)), passed to a call
+      // or stored to memory
+      if (isa<PtrToIntInst>(U) && any_of(U->users(), [&](User *IU) {
+            return isa<CallBase>(IU) ||
+                   (isa<StoreInst>(IU) &&
+                    cast<StoreInst>(IU)->getValueOperand() == U);
+          }))
+        return true;
     }
   }
   return false;
@@ -629,89 +627,202 @@ bool isInMemory(AllocaInst *Slot) {
   });
 }
 
-// The functions of CRuby that only read through their pointer arguments,
-// arrays of values (const VALUE *argv), unknown to LLVM where declared but not
-// defined. Not rb_scan_args, which stores to the pointers after the format.
-bool onlyReadsValueArrays(const Function *F) {
-  static const StringSet<> Names = {
+// The functions of CRuby that only read through argv (const VALUE *argv),
+// unknown to LLVM where declared but not defined, with the position of argv.
+// Not rb_scan_args, which stores to the pointers after the format.
+std::optional<unsigned> argvPosition(const Function *F) {
+  static const StringMap<unsigned> Positions = {
       // include/ruby
-      "rb_ary_aref", "rb_ary_cat", "rb_ary_new_from_values", "rb_block_call",
-      "rb_block_call_kw", "rb_call_super", "rb_call_super_kw",
-      "rb_check_funcall", "rb_check_funcall_kw", "rb_class_new_instance",
-      "rb_class_new_instance_kw", "rb_class_new_instance_pass_kw",
-      "rb_enumeratorize", "rb_enumeratorize_with_size",
-      "rb_enumeratorize_with_size_kw", "rb_enum_values_pack",
-      "rb_fiber_resume", "rb_fiber_resume_kw", "rb_fiber_transfer",
-      "rb_fiber_transfer_kw", "rb_fiber_yield", "rb_fiber_yield_kw",
-      "rb_f_sprintf", "rb_funcall_passing_block",
-      "rb_funcall_passing_block_kw", "rb_funcallv", "rb_funcallv_kw",
-      "rb_funcallv_public", "rb_funcallv_public_kw", "rb_funcall_with_block",
-      "rb_funcall_with_block_kw", "rb_get_values_at", "rb_hash_bulk_insert",
-      "rb_io_print", "rb_io_printf", "rb_io_puts", "rb_make_exception",
-      "rb_method_call", "rb_method_call_kw", "rb_method_call_with_block",
-      "rb_method_call_with_block_kw", "rb_obj_call_init",
-      "rb_obj_call_init_kw", "rb_proc_call_with_block",
-      "rb_proc_call_with_block_kw", "rb_str_format", "rb_yield_values2",
-      "rb_yield_values_kw",
+      {"rb_ary_aref", 1}, {"rb_ary_cat", 1}, {"rb_ary_new_from_values", 1},
+      {"rb_block_call", 3}, {"rb_block_call_kw", 3}, {"rb_call_super", 1},
+      {"rb_call_super_kw", 1}, {"rb_check_funcall", 3},
+      {"rb_check_funcall_kw", 3}, {"rb_class_new_instance", 1},
+      {"rb_class_new_instance_kw", 1}, {"rb_class_new_instance_pass_kw", 1},
+      {"rb_enumeratorize", 3}, {"rb_enumeratorize_with_size", 3},
+      {"rb_enumeratorize_with_size_kw", 3}, {"rb_enum_values_pack", 1},
+      {"rb_fiber_resume", 2}, {"rb_fiber_resume_kw", 2},
+      {"rb_fiber_transfer", 2}, {"rb_fiber_transfer_kw", 2},
+      {"rb_fiber_yield", 1}, {"rb_fiber_yield_kw", 1}, {"rb_f_sprintf", 1},
+      {"rb_funcall_passing_block", 3}, {"rb_funcall_passing_block_kw", 3},
+      {"rb_funcallv", 3}, {"rb_funcallv_kw", 3}, {"rb_funcallv_public", 3},
+      {"rb_funcallv_public_kw", 3}, {"rb_funcall_with_block", 3},
+      {"rb_funcall_with_block_kw", 3}, {"rb_get_values_at", 3},
+      {"rb_hash_bulk_insert", 1}, {"rb_io_print", 1}, {"rb_io_printf", 1},
+      {"rb_io_puts", 1}, {"rb_make_exception", 1}, {"rb_method_call", 1},
+      {"rb_method_call_kw", 1}, {"rb_method_call_with_block", 1},
+      {"rb_method_call_with_block_kw", 1}, {"rb_obj_call_init", 2},
+      {"rb_obj_call_init_kw", 2}, {"rb_proc_call_with_block", 2},
+      {"rb_proc_call_with_block_kw", 2}, {"rb_str_format", 1},
+      {"rb_yield_values2", 1}, {"rb_yield_values_kw", 1},
       // internal
-      "rb_ary_hash_values", "rb_ary_last", "rb_ary_tmp_new_from_values",
-      "rb_block_call2", "rb_check_block_call", "rb_check_funcall_basic_kw",
-      "rb_check_funcall_default", "rb_ec_ary_new_from_values",
-      "rb_funcallv_uncached", "rb_hash_bulk_insert_into_st_table",
-      "rb_hash_new_with_bulk_insert", "rb_reg_new_from_values",
-      "rb_str_concat_literals", "rb_str_format_ary", "rb_sym_proc_call",
-      "rb_vm_invoke_proc"};
-  return F && Names.contains(F->getName());
+      {"rb_ary_hash_values", 1}, {"rb_ary_last", 1},
+      {"rb_ary_tmp_new_from_values", 2}, {"rb_block_call2", 3},
+      {"rb_check_block_call", 3}, {"rb_check_funcall_basic_kw", 4},
+      {"rb_check_funcall_default", 3}, {"rb_ec_ary_new_from_values", 2},
+      {"rb_funcallv_uncached", 3}, {"rb_hash_bulk_insert_into_st_table", 1},
+      {"rb_hash_new_with_bulk_insert", 1}, {"rb_reg_new_from_values", 1},
+      {"rb_str_concat_literals", 1}, {"rb_str_format_ary", 1},
+      {"rb_sym_proc_call", 2}, {"rb_vm_invoke_proc", 3}};
+  if (!F)
+    return std::nullopt;
+  if (auto It = Positions.find(F->getName()); It != Positions.end())
+    return It->second;
+  return std::nullopt;
 }
 
-// The calls that may store to the slot: they receive its address, also
-// through GEPs, phis, selects and casts (as isEscaped follows it), as an
-// argument they do not only read (rb_string_value(&v) stores the converted
-// value). A value loaded from the slot is not its address, nor is the address
-// of another field of a struct whose first field holds v (a memset of its
-// padding). The asm of RB_GC_GUARD only takes it.
-SmallVector<CallBase *, 4> callsWritingTo(AllocaInst *Slot) {
+// The stores and the calls that may store over the VALUE at the start of the
+// slot. Its address is followed through GEPs (with the offset from the slot,
+// unknown once it is not a constant or differs between merged paths), phis,
+// selects and casts, as an integer (rb_protect(func, (VALUE)&v, &state)) to
+// calls and back to a pointer, and through allocas holding it (by RB_GC_GUARD,
+// or a pointer variable): a value loaded from one of these is the address
+// again, but a value loaded from the slot itself is v. A store is exact when
+// it writes the whole VALUE through an address that is only of the slot;
+// otherwise it may write elsewhere (a holder taking &s or &other by the path).
+// A call receiving the address stores there unless it is an asm (RB_GC_GUARD),
+// or only reads the argument (readonly, or argv of argvPosition).
+struct SlotUses {
+  MapVector<StoreInst *, bool> Stores; // with whether it is exact
+  SmallSetVector<CallBase *, 4> Calls;
+  // The instructions computing an address of the slot (Level 0)
+  SmallSetVector<Instruction *, 8> Addresses;
+};
+
+SlotUses collectSlotUses(AllocaInst *Slot) {
   const DataLayout &DL = Slot->getDataLayout();
-  // Whether the GEP may point into the VALUE at the start of the slot
-  auto MayPointToValue = [&](GetElementPtrInst *GEP) {
-    APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-    if (!GEP->accumulateConstantOffset(DL, Offset))
-      return true;
-    return Offset.sge(0) && Offset.slt(sizeof(uint64_t));
+  const int64_t ValueSize = DL.getPointerSize();
+  // An address of the slot (Level 0), or of an alloca holding addresses of the
+  // level below, with the offset of the address of the slot it leads to, and
+  // whether it leads to the slot only
+  struct Addr {
+    Value *V;
+    unsigned Level;
+    std::optional<int64_t> Off;
+    bool Only;
   };
-  SmallVector<CallBase *, 4> Calls;
-  SmallVector<Value *, 8> Worklist;
-  for (Value *H : collectHolders(Slot))
-    if (resolveSlot(H) == Slot)
-      Worklist.push_back(H);
-  SmallPtrSet<Value *, 8> Seen;
+  SlotUses Uses;
+  SmallVector<Addr, 16> Worklist{{Slot, 0, 0, true}};
+  DenseMap<std::pair<Value *, unsigned>,
+           std::pair<std::optional<int64_t>, bool>>
+      Seen;
+  auto Push = [&](Value *V, unsigned Level, std::optional<int64_t> Off,
+                  bool Only) {
+    if (Level > 4)
+      return;
+    if (auto *I = dyn_cast<Instruction>(V); I && Level == 0 && V != Slot)
+      Uses.Addresses.insert(I);
+    auto [It, New] = Seen.try_emplace({V, Level}, Off, Only);
+    if (!New) {
+      auto &[SeenOff, SeenOnly] = It->second;
+      bool Changed = false;
+      if (SeenOff && SeenOff != Off) {
+        SeenOff.reset();
+        Changed = true;
+      }
+      if (SeenOnly && !Only) {
+        SeenOnly = false;
+        Changed = true;
+      }
+      if (!Changed)
+        return;
+      Off = SeenOff;
+      Only = SeenOnly;
+    }
+    Worklist.push_back({V, Level, Off, Only});
+  };
+  // Whether a write of Size bytes (unknown for a call) at Off may reach v
+  auto Overlaps = [&](std::optional<int64_t> Off,
+                      std::optional<uint64_t> Size) {
+    if (!Off)
+      return true;
+    if (*Off >= ValueSize)
+      return false;
+    return !Size || *Off + int64_t(*Size) > 0;
+  };
+  auto AddCall = [&](CallBase *CB, Use &U) {
+    if (!CB->isArgOperand(&U) || CB->isInlineAsm() ||
+        CB->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(CB))
+      return;
+    unsigned ArgNo = CB->getArgOperandNo(&U);
+    if ((U->getType()->isPointerTy() && CB->onlyReadsMemory(ArgNo)) ||
+        argvPosition(CB->getCalledFunction()) == ArgNo)
+      return;
+    Uses.Calls.insert(CB);
+  };
   while (!Worklist.empty()) {
-    Value *H = Worklist.pop_back_val();
-    if (!Seen.insert(H).second)
-      continue;
-    for (Use &U : H->uses()) {
+    Addr A = Worklist.pop_back_val();
+    for (Use &U : A.V->uses()) {
       User *Usr = U.getUser();
       if (auto *GEP = dyn_cast<GetElementPtrInst>(Usr)) {
-        if (MayPointToValue(GEP))
-          Worklist.push_back(GEP);
-        continue;
+        if (GEP->getPointerOperand() != A.V)
+          continue;
+        std::optional<int64_t> Off;
+        APInt Delta(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+        if (A.Level > 0 || !A.Off ||
+            !GEP->accumulateConstantOffset(DL, Delta))
+          Off = A.Level > 0 ? A.Off : std::nullopt;
+        else
+          Off = *A.Off + Delta.getSExtValue();
+        Push(GEP, A.Level, Off, A.Only);
       }
-      if (isa<PHINode, SelectInst, BitCastInst, AddrSpaceCastInst>(Usr)) {
-        Worklist.push_back(Usr);
-        continue;
+      else if (isa<PHINode, SelectInst>(Usr)) {
+        if (auto *Sel = dyn_cast<SelectInst>(Usr);
+            Sel && Sel->getCondition() == A.V)
+          continue;
+        Push(Usr, A.Level, A.Off, false);
       }
-      auto *CB = dyn_cast<CallBase>(Usr);
-      if (!CB || !CB->isArgOperand(&U) || CB->isInlineAsm() ||
-          CB->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(CB))
-        continue;
-      if (CB->onlyReadsMemory(CB->getArgOperandNo(&U)) ||
-          onlyReadsValueArrays(CB->getCalledFunction()))
-        continue;
-      if (!is_contained(Calls, CB))
-        Calls.push_back(CB);
+      else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
+        Push(Usr, A.Level, A.Off, A.Only);
+      else if (isa<PtrToIntInst>(Usr)) {
+        for (Use &IU : Usr->uses())
+          if (auto *CB = dyn_cast<CallBase>(IU.getUser()))
+            AddCall(CB, IU);
+          else if (isa<IntToPtrInst>(IU.getUser()))
+            Push(IU.getUser(), A.Level, A.Off, false);
+      }
+      else if (auto *SI = dyn_cast<StoreInst>(Usr)) {
+        if (SI->getPointerOperand() == A.V && A.Level == 0) {
+          uint64_t Size = DL.getTypeStoreSize(SI->getValueOperand()->getType());
+          if (!Overlaps(A.Off, Size))
+            continue;
+          bool Exact = A.Only && A.Off == 0 && int64_t(Size) == ValueSize;
+          auto [It, New] = Uses.Stores.insert({SI, Exact});
+          if (!New)
+            It->second &= Exact;
+        }
+        // Stored to an alloca, which then holds the address
+        else if (SI->getValueOperand() == A.V)
+          if (auto *Holder = dyn_cast<AllocaInst>(SI->getPointerOperand()))
+            Push(Holder, A.Level + 1, A.Off, A.Only);
+      }
+      else if (auto *LI = dyn_cast<LoadInst>(Usr)) {
+        // From a holder: the address of the level below. Only of the slot if
+        // the holder holds nothing else.
+        if (A.Level > 0 && LI->getPointerOperand() == A.V &&
+            LI->getType()->isPointerTy())
+          Push(LI, A.Level - 1, A.Off,
+               A.Only && (A.Level > 1 || resolveSlot(LI) == Slot));
+      }
+      else if (auto *CB = dyn_cast<CallBase>(Usr)) {
+        if (A.Level == 0 && !Overlaps(A.Off, std::nullopt))
+          continue;
+        AddCall(CB, U);
+      }
     }
   }
-  return Calls;
+  return Uses;
+}
+
+SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot) {
+  SmallVector<StoreInst *, 8> Stores;
+  for (auto &[SI, Exact] : collectSlotUses(Slot).Stores)
+    Stores.push_back(SI);
+  return Stores;
+}
+
+SmallVector<CallBase *, 4> callsWritingTo(AllocaInst *Slot) {
+  auto Calls = collectSlotUses(Slot).Calls;
+  return SmallVector<CallBase *, 4>(Calls.begin(), Calls.end());
 }
 
 // Whether v is in one of the stack slots holding it whenever C is executed
@@ -1573,10 +1684,20 @@ public:
         if (auto It = SlotIndex.find(Slot); It != SlotIndex.end())
           InitialSlots = uint64_t(1) << It->second;
     for (AllocaInst *Slot : Slots) {
-      for (StoreInst *SI : storesTo(Slot))
-        StoreSlot[SI] = SlotIndex[Slot];
-      for (CallBase *CB : callsWritingTo(Slot))
-        CallTakes[CB] |= uint64_t(1) << SlotIndex[Slot];
+      SlotUses Uses = collectSlotUses(Slot);
+      uint64_t SlotBit = uint64_t(1) << SlotIndex[Slot];
+      for (Instruction *Addr : Uses.Addresses)
+        if (!AddrIndex.count(Addr)) {
+          if (AddrIndex.size() >= MaxAddresses) {
+            Overflow = true;
+            return;
+          }
+          AddrIndex[Addr] = AddrIndex.size();
+        }
+      for (auto &[SI, Exact] : Uses.Stores)
+        (Exact ? ExactStores : MayStores)[SI] |= SlotBit;
+      for (CallBase *CB : Uses.Calls)
+        CallTakes[CB] |= SlotBit;
     }
   }
 
@@ -1592,7 +1713,9 @@ public:
         OriginDef ? OriginDef->getParent()
                   : &C->getFunction()->getEntryBlock();
     // v is defined when the paths start at it
-    State Start{InitialSlots, InitialCarried, false, Origin == Def || !Def};
+    // The addresses not computed yet on the path may point to the slots
+    State Start{InitialSlots, InitialCarried, ~uint64_t(0), false,
+                Origin == Def || !Def};
     BasicBlock::const_iterator It =
         OriginDef ? std::next(OriginDef->getIterator()) : StartBB->begin();
     if (OriginDef && isa<PHINode>(OriginDef))
@@ -1613,11 +1736,14 @@ private:
   // The limits of the slots and the values tracked, and of the blocks
   // scanned for one call and for all the calls of one v
   static constexpr unsigned MaxSlots = 32, MaxTracked = 64,
-                            MaxSteps = 200000, MaxTotalSteps = 1000000;
+                            MaxSteps = 200000, MaxTotalSteps = 1000000,
+                            MaxAddresses = 64;
 
   struct State {
     uint64_t Slots;
     uint64_t Carried;
+    // Whether each address of the slots (AddrIndex) may point to them
+    uint64_t Addrs;
     bool Exposed;
     // Whether v has been defined on the path: a call before it, between the
     // origin and v, does not count
@@ -1627,6 +1753,26 @@ private:
   uint64_t bit(const Value *X) const {
     auto It = TrackedIndex.find(X);
     return It == TrackedIndex.end() ? 0 : uint64_t(1) << It->second;
+  }
+
+  // Whether the pointer P may point to the slots in S: a slot itself, an
+  // address of them that may on the path, or a pointer unknown (as a
+  // store writing elsewhere may reach it)
+  bool mayPointToSlots(const State &S, const Value *P) const {
+    if (auto *AI = dyn_cast<AllocaInst>(P); AI && SlotIndex.count(AI))
+      return true;
+    if (auto It = AddrIndex.find(P); It != AddrIndex.end())
+      return S.Addrs & (uint64_t(1) << It->second);
+    return !isa<Argument, Constant>(P);
+  }
+  // Like mayPointToSlots, but a value that is not an address of the slots
+  // does not point to them (an incoming value of a phi of addresses)
+  bool isAddressOfSlots(const State &S, const Value *P) const {
+    if (auto *AI = dyn_cast<AllocaInst>(P); AI && SlotIndex.count(AI))
+      return true;
+    if (auto It = AddrIndex.find(P); It != AddrIndex.end())
+      return S.Addrs & (uint64_t(1) << It->second);
+    return false;
   }
   bool carried(const State &S, const Value *X) const {
     return S.Carried & bit(X);
@@ -1683,12 +1829,15 @@ private:
       if (auto T = CallTakes.find(I); T != CallTakes.end())
         S.Slots &= ~T->second;
       if (auto *SI = dyn_cast<StoreInst>(I)) {
-        if (auto E = StoreSlot.find(SI); E != StoreSlot.end()) {
-          uint64_t SlotBit = uint64_t(1) << E->second;
-          const Value *W = SI->getValueOperand();
-          S.Slots = SameBits.count(W) && carried(S, W) ? (S.Slots | SlotBit)
-                                                       : (S.Slots & ~SlotBit);
-        }
+        const Value *W = SI->getValueOperand();
+        bool StoresV = SameBits.count(W) && carried(S, W);
+        if (auto E = ExactStores.find(SI); E != ExactStores.end())
+          S.Slots = StoresV ? (S.Slots | E->second) : (S.Slots & ~E->second);
+        // A store that may write elsewhere does not put v in the slots, but
+        // may take it out, when its address may point to them on the path
+        if (auto E = MayStores.find(SI); E != MayStores.end() && !StoresV &&
+            mayPointToSlots(S, SI->getPointerOperand()))
+          S.Slots &= ~E->second;
       }
       else if (auto *II = dyn_cast<IntrinsicInst>(I);
                II && II->getIntrinsicID() == Intrinsic::lifetime_end) {
@@ -1702,6 +1851,16 @@ private:
                                               : (S.Carried & ~B);
       if (I == Def)
         S.Defined = true;
+      if (auto It = AddrIndex.find(I);
+          It != AddrIndex.end() && !isa<PHINode>(I)) {
+        // A load from a holder or an integer converted back is unknown
+        bool May = isa<LoadInst, IntToPtrInst>(I) ||
+                   any_of(I->operands(), [&](const llvm::Use &Op) {
+                     return isAddressOfSlots(S, Op.get());
+                   });
+        uint64_t B = uint64_t(1) << It->second;
+        S.Addrs = May ? (S.Addrs | B) : (S.Addrs & ~B);
+      }
     }
     for (const BasicBlock *Succ : successors(BB)) {
       State Next = S;
@@ -1713,7 +1872,15 @@ private:
           NewCarried = In ? (NewCarried | B) : (NewCarried & ~B);
         }
       Next.Carried = NewCarried;
-      if (Seen.insert({Succ, Next.Slots, Next.Carried,
+      uint64_t NewAddrs = Next.Addrs;
+      for (const PHINode &PN : Succ->phis())
+        if (auto It = AddrIndex.find(&PN); It != AddrIndex.end()) {
+          uint64_t B = uint64_t(1) << It->second;
+          bool In = isAddressOfSlots(S, PN.getIncomingValueForBlock(BB));
+          NewAddrs = In ? (NewAddrs | B) : (NewAddrs & ~B);
+        }
+      Next.Addrs = NewAddrs;
+      if (Seen.insert({Succ, Next.Slots, Next.Carried, Next.Addrs,
                        unsigned(Next.Exposed) | unsigned(Next.Defined) << 1})
               .second)
         Worklist.push_back({Succ, Next});
@@ -1729,14 +1896,18 @@ private:
   SmallPtrSet<const Value *, 16> SameBits;
   SmallVector<AllocaInst *, 4> Slots;
   DenseMap<const AllocaInst *, unsigned> SlotIndex;
-  DenseMap<const StoreInst *, unsigned> StoreSlot;
+  // The slots that each store writes exactly, or may write
+  DenseMap<const StoreInst *, uint64_t> ExactStores, MayStores;
+  DenseMap<const Value *, unsigned> AddrIndex;
   DenseMap<const Instruction *, uint64_t> CallTakes;
   uint64_t InitialSlots = 0, InitialCarried = 0;
   Value *Origin = nullptr;
   bool Overflow = false;
   unsigned Steps = 0, TotalSteps = 0;
   SmallVector<std::pair<const BasicBlock *, State>, 32> Worklist;
-  DenseSet<std::tuple<const BasicBlock *, uint64_t, uint64_t, unsigned>> Seen;
+  DenseSet<std::tuple<const BasicBlock *, uint64_t, uint64_t, uint64_t,
+                      unsigned>>
+      Seen;
 };
 
 // A module pass, since whether an argument is kept alive depends on the

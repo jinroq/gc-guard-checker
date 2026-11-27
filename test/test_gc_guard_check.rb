@@ -171,6 +171,14 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert(reports.all? { |l| l.end_with?("]\n") && l =~ /\[origin=[a-z]+\]$/ })
   end
 
+  def test_addresses_of_slots
+    assert_equal(["bad_address_computed_before_value", "bad_ambiguous_holder", "bad_gep_back_to_slot",
+                  "bad_slot_address_as_integer", "bad_slot_to_other_argument_of_function_reading_values",
+                  "bad_store_through_phi_pointing_to_slot", "bad_store_through_select",
+                  "bad_value_stored_through_select"],
+                 reported_functions("slot_addresses.ll"))
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))
