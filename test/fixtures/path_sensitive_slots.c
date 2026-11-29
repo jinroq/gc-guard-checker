@@ -277,7 +277,7 @@ ok_call_receiving_other_field(void)
 {
     struct holder h;
     h.v = rb_str_new_cstr("x");
-    __asm__ volatile("" : : "r"(&h) : "memory");
+    __asm__ volatile("" : : "m"(h));
     const char *p = RSTRING_PTR(h.v);
     fill(h.rest);
     rb_ary_new();
@@ -291,7 +291,7 @@ bad_call_receiving_last_byte_of_value(void)
 {
     struct holder h;
     h.v = rb_str_new_cstr("x");
-    __asm__ volatile("" : : "r"(&h) : "memory");
+    __asm__ volatile("" : : "m"(h));
     const char *p = RSTRING_PTR(h.v);
     fill((char *)&h + sizeof(VALUE) - 1);
     rb_ary_new();

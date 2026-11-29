@@ -244,10 +244,12 @@ False reports:
   address of the slot itself, not of a variable holding it. The address is
   followed through GEPs, phis, selects, casts, calls returning it, integers
   (`(VALUE)&v` as the data of a callback) and allocas holding it (pointer
-  variables, fields of a struct passed to a callback), up to 4 levels of
-  holders (beyond them, the confirmation on one path gives up), but not once
-  stored to other memory. A function storing there before triggering GC is
-  not seen.
+  variables, fields of a struct passed to a callback, read back from the
+  offsets it is stored at), up to 4 levels of holders. An asm stores there
+  only through a memory output or with a memory clobber, not a memory input
+  as by `RB_GC_GUARD`. When the address is held deeper, or stored to memory
+  other than an alloca, the slot is not taken to hold `v`. A function storing
+  there before triggering GC is not seen.
 - The confirmation on one path gives up, keeping the report, beyond 64 values
   that are `v` or derived from it, 32 slots, 8 values `v` is made from as is
   (`v = rb_io_taint_check(x)`, counting `v`), 200000 blocks scanned for a call,

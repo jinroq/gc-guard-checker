@@ -497,13 +497,34 @@ bool mergesWith(Value *W, const SmallPtrSet<Value *, 8> &Aliases) {
   return false;
 }
 
-// Returns the slot that the pointer points to. RB_GC_GUARD(v) = ... stores
-// through a pointer loaded from another alloca that holds the address of the
-// slot.
+// Whether an asm may store to the memory its argument ArgNo points to: it is
+// a memory output ("=*m"), or the asm clobbers memory. RB_GC_GUARD passes it
+// as a memory input ("*m").
+bool asmMayStoreThrough(const CallBase &CB, unsigned ArgNo) {
+  auto *IA = cast<InlineAsm>(CB.getCalledOperand());
+  unsigned Arg = 0;
+  bool Written = false;
+  for (const InlineAsm::ConstraintInfo &CI : IA->ParseConstraints()) {
+    if (CI.Type == InlineAsm::isClobber) {
+      if (is_contained(CI.Codes, "{memory}"))
+        return true;
+      continue;
+    }
+    // A direct output is the result of the call, not an argument
+    if (CI.Type == InlineAsm::isOutput && !CI.isIndirect)
+      continue;
+    if (CI.Type == InlineAsm::isLabel)
+      continue;
+    if (Arg++ == ArgNo)
+      Written = CI.Type == InlineAsm::isOutput;
+  }
+  return Written;
+}
+
 // Whether the alloca H, holding addresses, is accessed only by loads from it
-// and stores to it (and an asm, as by RB_GC_GUARD): otherwise a call
-// receiving its address, or a store through a copy of it, may store another
-// address there.
+// and stores to it (and an asm only reading it, as by RB_GC_GUARD): otherwise
+// a call receiving its address, or a store through a copy of it, may store
+// another address there.
 bool isPrivateHolder(const AllocaInst *H) {
   return all_of(H->uses(), [&](const Use &U) {
     const User *Usr = U.getUser();
@@ -511,12 +532,19 @@ bool isPrivateHolder(const AllocaInst *H) {
       return LI->getPointerOperand() == H;
     if (auto *SI = dyn_cast<StoreInst>(Usr))
       return SI->getPointerOperand() == H;
-    if (auto *CB = dyn_cast<CallBase>(Usr))
-      return CB->isInlineAsm() || CB->isLifetimeStartOrEnd() ||
-             isa<DbgInfoIntrinsic>(CB);
+    if (auto *CB = dyn_cast<CallBase>(Usr)) {
+      if (CB->isInlineAsm())
+        return CB->isArgOperand(&U) &&
+               !asmMayStoreThrough(*CB, CB->getArgOperandNo(&U));
+      return CB->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(CB);
+    }
     return false;
   });
 }
+
+// Returns the slot that the pointer points to. RB_GC_GUARD(v) = ... stores
+// through a pointer loaded from another alloca that holds the address of the
+// slot.
 
 AllocaInst *resolveSlot(Value *Ptr, unsigned Depth = 0) {
   if (auto *AI = dyn_cast<AllocaInst>(Ptr))
@@ -541,6 +569,10 @@ AllocaInst *resolveSlot(Value *Ptr, unsigned Depth = 0) {
 // The stores to the slot, including ones through pointers to it
 SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot);
 
+// Whether the stores to the slot may not all be known: its address is held
+// deeper than followed, or stored to memory other than an alloca
+bool hasUnknownStores(AllocaInst *Slot);
+
 // Whether the slot may be overwritten with a value other than v between From
 // and C. A store reached only through the definition of A again (in a loop)
 // is followed by a new A, so it does not count.
@@ -548,6 +580,8 @@ bool mayBeOverwrittenBetween(AllocaInst *Slot, const Value *A,
                              const Instruction *From,
                              const SmallPtrSet<Value *, 8> &Aliases,
                              Instruction *C, const Reachability &R) {
+  if (hasUnknownStores(Slot))
+    return true;
   for (StoreInst *SI : storesTo(Slot)) {
     if (SI == From)
       continue;
@@ -635,7 +669,10 @@ bool isEscaped(AllocaInst *Slot) {
 // its address escapes, or it is accessed with volatile loads or stores, as by
 // rb_string_value(volatile VALUE *) inlined in string.c. What is stored there
 // then stays on the stack until the slot is overwritten.
+// A slot whose stores may not all be known is not taken to hold anything.
 bool isInMemory(AllocaInst *Slot) {
+  if (hasUnknownStores(Slot))
+    return false;
   if (isEscaped(Slot))
     return true;
   return any_of(Slot->users(), [](User *U) {
@@ -733,45 +770,68 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   const DataLayout &DL = Slot->getDataLayout();
   const int64_t ValueSize = DL.getPointerSize();
   // An address of the slot (Level 0), or of an alloca holding addresses of the
-  // level below, with the offset of the address of the slot it leads to, and
-  // whether it leads to the slot only
+  // level below (a holder), with the offset of the address of the slot it
+  // leads to, and whether it leads to the slot only. For a holder, also the
+  // alloca it points into (Root) and the offset there (HOff), when known.
   struct Addr {
     Value *V;
     unsigned Level;
     std::optional<int64_t> Off;
     bool Only;
+    std::optional<int64_t> HOff;
+    AllocaInst *Root;
   };
+  // The offsets in each holder where addresses of the level below are stored
+  // (unknown as nullopt), found so far
+  DenseMap<std::pair<const AllocaInst *, unsigned>,
+           SmallVector<std::optional<int64_t>, 2>>
+      HolderOffsets;
+  bool OffsetsChanged;
   SlotUses Uses;
-  SmallVector<Addr, 16> Worklist{{Slot, 0, 0, true}};
-  DenseMap<std::pair<Value *, unsigned>,
-           std::pair<std::optional<int64_t>, bool>>
-      Seen;
-  auto Push = [&](Value *V, unsigned Level, std::optional<int64_t> Off,
-                  bool Only) {
-    if (Level > MaxHolderLevel) {
-      Uses.Incomplete = true;
+  SmallVector<Addr, 16> Worklist;
+  DenseMap<std::pair<Value *, unsigned>, Addr> Seen;
+  auto Push = [&](Addr A) {
+    if (A.Level > MaxHolderLevel) {
+      // A holder too deep is left out, which matters only if it is used
+      // other than being stored to
+      if (any_of(A.V->users(), [&](User *U) {
+            auto *SI = dyn_cast<StoreInst>(U);
+            auto *II = dyn_cast<IntrinsicInst>(U);
+            return !(SI && SI->getPointerOperand() == A.V) &&
+                   !(II && (II->isLifetimeStartOrEnd() ||
+                            isa<DbgInfoIntrinsic>(II)));
+          }))
+        Uses.Incomplete = true;
       return;
     }
-    if (auto *I = dyn_cast<Instruction>(V); I && Level == 0 && V != Slot)
+    if (auto *I = dyn_cast<Instruction>(A.V);
+        I && A.Level == 0 && A.V != Slot)
       Uses.Addresses.insert(I);
-    auto [It, New] = Seen.try_emplace({V, Level}, Off, Only);
+    auto [It, New] = Seen.try_emplace({A.V, A.Level}, A);
     if (!New) {
-      auto &[SeenOff, SeenOnly] = It->second;
+      Addr &S = It->second;
       bool Changed = false;
-      if (SeenOff && SeenOff != Off) {
-        SeenOff.reset();
+      if (S.Off && S.Off != A.Off) {
+        S.Off.reset();
         Changed = true;
       }
-      if (SeenOnly && !Only) {
-        SeenOnly = false;
+      if (S.Only && !A.Only) {
+        S.Only = false;
+        Changed = true;
+      }
+      if (S.HOff && S.HOff != A.HOff) {
+        S.HOff.reset();
+        Changed = true;
+      }
+      if (S.Root && S.Root != A.Root) {
+        S.Root = nullptr;
         Changed = true;
       }
       if (!Changed)
         return;
-      Off = SeenOff;
-      Only = SeenOnly;
+      A = S;
     }
-    Worklist.push_back({V, Level, Off, Only});
+    Worklist.push_back(A);
   };
   // Whether a write of Size bytes (unknown for a call) at Off may reach v
   auto Overlaps = [&](std::optional<int64_t> Off,
@@ -782,25 +842,62 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
       return false;
     return !Size || *Off + int64_t(*Size) > 0;
   };
+  // Whether a load of Size bytes through the holder address A may read an
+  // address stored there
+  auto ReadsStored = [&](const Addr &A, uint64_t Size) {
+    if (!A.Root || !A.HOff)
+      return true;
+    auto It = HolderOffsets.find({A.Root, A.Level});
+    if (It == HolderOffsets.end())
+      return false;
+    return any_of(It->second, [&](std::optional<int64_t> At) {
+      return !At ||
+             (*At < *A.HOff + int64_t(Size) && *A.HOff < *At + ValueSize);
+    });
+  };
   // A call receiving an address of Level. Only for the address of the slot
   // itself, reading through it does not store there: through the address of
   // a holder, it may read the address of the slot and store through that.
   auto AddCall = [&](CallBase *CB, Use &U, unsigned Level) {
-    if (!CB->isArgOperand(&U) || CB->isInlineAsm() ||
-        CB->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(CB))
+    if (!CB->isArgOperand(&U) || CB->isLifetimeStartOrEnd() ||
+        isa<DbgInfoIntrinsic>(CB))
       return;
     unsigned ArgNo = CB->getArgOperandNo(&U);
+    if (CB->isInlineAsm()) {
+      if (asmMayStoreThrough(*CB, ArgNo))
+        Uses.Calls.insert(CB);
+      return;
+    }
     if (Level == 0 &&
         ((U->getType()->isPointerTy() && CB->onlyReadsMemory(ArgNo)) ||
          argvPosition(CB->getCalledFunction()) == ArgNo))
       return;
     Uses.Calls.insert(CB);
   };
-  // An address stored to Q: the alloca it is in (also a field of a struct)
-  // holds it
+  // An address stored to Q: the allocas Q may point into (also a field of a
+  // struct, or one chosen by a select) hold it at the offset of Q there.
+  // Stored to other memory, it is not followed.
   auto AddHolder = [&](Value *Q, const Addr &A, bool Only) {
-    if (auto *H = dyn_cast<AllocaInst>(getUnderlyingObject(Q)))
-      Push(H, A.Level + 1, A.Off, Only && H == Q);
+    SmallVector<const Value *, 4> Objects;
+    getUnderlyingObjects(Q, Objects);
+    for (const Value *O : Objects) {
+      auto *H = dyn_cast<AllocaInst>(const_cast<Value *>(O));
+      if (!H) {
+        Uses.Incomplete = true;
+        continue;
+      }
+      APInt Delta(DL.getIndexTypeSizeInBits(Q->getType()), 0);
+      std::optional<int64_t> At;
+      if (Q->stripAndAccumulateConstantOffsets(DL, Delta, true) == H)
+        At = Delta.getSExtValue();
+      auto &Offsets = HolderOffsets[{H, A.Level + 1}];
+      if (!is_contained(Offsets, At)) {
+        Offsets.push_back(At);
+        OffsetsChanged = true;
+      }
+      Push({H, A.Level + 1, A.Off, Only && Q == H && Objects.size() == 1,
+            int64_t(0), H});
+    }
   };
   // An address of Level converted to the integer Int: it may reach calls (as
   // the data of a callback), be converted back, or be stored to an alloca
@@ -809,74 +906,91 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
       if (auto *CB = dyn_cast<CallBase>(IU.getUser()))
         AddCall(CB, IU, A.Level);
       else if (isa<IntToPtrInst>(IU.getUser()))
-        Push(IU.getUser(), A.Level, A.Off, false);
+        Push({IU.getUser(), A.Level, A.Off, false, A.HOff, A.Root});
       else if (auto *SI = dyn_cast<StoreInst>(IU.getUser());
                SI && SI->getValueOperand() == Int)
         AddHolder(SI->getPointerOperand(), A, false);
   };
-  while (!Worklist.empty()) {
-    Addr A = Worklist.pop_back_val();
-    for (Use &U : A.V->uses()) {
-      User *Usr = U.getUser();
-      if (auto *GEP = dyn_cast<GetElementPtrInst>(Usr)) {
-        if (GEP->getPointerOperand() != A.V)
-          continue;
-        std::optional<int64_t> Off;
-        APInt Delta(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-        if (A.Level > 0 || !A.Off ||
-            !GEP->accumulateConstantOffset(DL, Delta))
-          Off = A.Level > 0 ? A.Off : std::nullopt;
-        else
-          Off = *A.Off + Delta.getSExtValue();
-        Push(GEP, A.Level, Off, A.Only);
-      }
-      else if (isa<PHINode, SelectInst>(Usr)) {
-        if (auto *Sel = dyn_cast<SelectInst>(Usr);
-            Sel && Sel->getCondition() == A.V)
-          continue;
-        Push(Usr, A.Level, A.Off, false);
-      }
-      else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
-        Push(Usr, A.Level, A.Off, A.Only);
-      else if (isa<PtrToIntInst>(Usr))
-        FollowInteger(Usr, A);
-      else if (auto *SI = dyn_cast<StoreInst>(Usr)) {
-        if (SI->getPointerOperand() == A.V && A.Level == 0) {
-          uint64_t Size = DL.getTypeStoreSize(SI->getValueOperand()->getType());
-          if (!Overlaps(A.Off, Size))
+  // A holder found later may have addresses stored at offsets not known when
+  // loads from it were checked, so the walk is repeated until no new offset
+  // is found
+  do {
+    OffsetsChanged = false;
+    Uses = SlotUses();
+    Seen.clear();
+    Worklist.clear();
+    Push({Slot, 0, int64_t(0), true, std::nullopt, nullptr});
+    while (!Worklist.empty()) {
+      Addr A = Worklist.pop_back_val();
+      for (Use &U : A.V->uses()) {
+        User *Usr = U.getUser();
+        if (auto *GEP = dyn_cast<GetElementPtrInst>(Usr)) {
+          if (GEP->getPointerOperand() != A.V)
             continue;
-          bool Exact = A.Only && A.Off == 0 && int64_t(Size) == ValueSize;
-          auto [It, New] = Uses.Stores.insert({SI, Exact});
-          if (!New)
-            It->second &= Exact;
+          APInt Delta(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+          bool Constant = GEP->accumulateConstantOffset(DL, Delta);
+          Addr G = A;
+          G.V = GEP;
+          // The offset from the slot, or from the holder
+          std::optional<int64_t> &Moved = A.Level == 0 ? G.Off : G.HOff;
+          if (Moved && Constant)
+            Moved = *Moved + Delta.getSExtValue();
+          else
+            Moved.reset();
+          Push(G);
         }
-        // Stored to an alloca, which then holds the address
-        else if (SI->getValueOperand() == A.V)
-          AddHolder(SI->getPointerOperand(), A, A.Only);
-      }
-      else if (auto *LI = dyn_cast<LoadInst>(Usr)) {
-        // From a holder: the address of the level below, as a pointer or an
-        // integer. Only of the slot if the holder holds nothing else.
-        if (A.Level == 0 || LI->getPointerOperand() != A.V)
-          continue;
-        Addr Below{LI, A.Level - 1, A.Off, A.Only && holdsOnlyOneValue(A.V)};
-        if (LI->getType()->isPointerTy())
-          Push(LI, Below.Level, Below.Off, Below.Only);
-        else if (LI->getType()->isIntegerTy())
-          FollowInteger(LI, Below);
-      }
-      else if (auto *CB = dyn_cast<CallBase>(Usr)) {
-        // A call returning the address it receives
-        if (CB->getReturnedArgOperand() == A.V ||
-            (returnsFirstArgument(*CB) && CB->arg_size() > 0 &&
-             CB->getArgOperand(0) == A.V && CB->getType()->isPointerTy()))
-          Push(CB, A.Level, A.Off, A.Only);
-        if (A.Level == 0 && !Overlaps(A.Off, std::nullopt))
-          continue;
-        AddCall(CB, U, A.Level);
+        else if (isa<PHINode, SelectInst>(Usr)) {
+          if (auto *Sel = dyn_cast<SelectInst>(Usr);
+              Sel && Sel->getCondition() == A.V)
+            continue;
+          Push({Usr, A.Level, A.Off, false, A.HOff, A.Root});
+        }
+        else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
+          Push({Usr, A.Level, A.Off, A.Only, A.HOff, A.Root});
+        else if (isa<PtrToIntInst>(Usr))
+          FollowInteger(Usr, A);
+        else if (auto *SI = dyn_cast<StoreInst>(Usr)) {
+          if (SI->getPointerOperand() == A.V && A.Level == 0) {
+            uint64_t Size =
+                DL.getTypeStoreSize(SI->getValueOperand()->getType());
+            if (!Overlaps(A.Off, Size))
+              continue;
+            bool Exact = A.Only && A.Off == 0 && int64_t(Size) == ValueSize;
+            auto [It, New] = Uses.Stores.insert({SI, Exact});
+            if (!New)
+              It->second &= Exact;
+          }
+          // Stored to an alloca, which then holds the address
+          else if (SI->getValueOperand() == A.V)
+            AddHolder(SI->getPointerOperand(), A, A.Only);
+        }
+        else if (auto *LI = dyn_cast<LoadInst>(Usr)) {
+          // From a holder, where an address of the level below is stored:
+          // that address, as a pointer or an integer. Only of the slot if the
+          // holder holds nothing else.
+          if (A.Level == 0 || LI->getPointerOperand() != A.V ||
+              !ReadsStored(A, DL.getTypeStoreSize(LI->getType())))
+            continue;
+          Addr Below{LI,     A.Level - 1,  A.Off,
+                     A.Only && holdsOnlyOneValue(A.V), std::nullopt, nullptr};
+          if (LI->getType()->isPointerTy())
+            Push(Below);
+          else if (LI->getType()->isIntegerTy())
+            FollowInteger(LI, Below);
+        }
+        else if (auto *CB = dyn_cast<CallBase>(Usr)) {
+          // A call returning the address it receives
+          if (CB->getReturnedArgOperand() == A.V ||
+              (returnsFirstArgument(*CB) && CB->arg_size() > 0 &&
+               CB->getArgOperand(0) == A.V && CB->getType()->isPointerTy()))
+            Push({CB, A.Level, A.Off, A.Only, A.HOff, A.Root});
+          if (A.Level == 0 && !Overlaps(A.Off, std::nullopt))
+            continue;
+          AddCall(CB, U, A.Level);
+        }
       }
     }
-  }
+  } while (OffsetsChanged);
   return Uses;
 }
 
@@ -889,6 +1003,10 @@ const SlotUses &collectSlotUses(AllocaInst *Slot) {
   if (It == SlotUsesCache.end())
     It = SlotUsesCache.try_emplace(Slot, computeSlotUses(Slot)).first;
   return It->second;
+}
+
+bool hasUnknownStores(AllocaInst *Slot) {
+  return collectSlotUses(Slot).Incomplete;
 }
 
 SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot) {

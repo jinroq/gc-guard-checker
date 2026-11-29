@@ -183,6 +183,17 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("slot_addresses.ll"))
   end
 
+  def test_holders_of_slot_addresses
+    assert_equal(["bad_holder_chosen_by_select", "bad_holder_offset_found_late",
+                  "bad_holder_offset_found_late_reversed", "bad_holder_to_asm_output", "bad_holders_at_limit",
+                  "bad_holders_over_limit", "bad_holders_with_unused_deeper", "bad_holders_with_used_deeper",
+                  "bad_slot_to_asm_output", "bad_struct_same_field"],
+                 reported_functions("holder_edges.ll"))
+    unconfirmed = analyze("holder_edges.ll").lines.grep(/\[unconfirmed\]/).map { |l| l[REPORT_RE, 1] }
+    refute_includes(unconfirmed, "bad_holders_with_unused_deeper")
+    refute_includes(unconfirmed, "bad_holders_at_limit")
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))

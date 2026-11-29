@@ -13,7 +13,7 @@ entry:
   %slot = alloca i64
   %s = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %s, ptr %slot
-  call void asm sideeffect "", "r,~{memory}"(ptr %slot)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %slot)
   %obj = inttoptr i64 %s to ptr
   %ptr.field = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %ptr.field

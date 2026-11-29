@@ -1,7 +1,7 @@
 ; The addresses of the slot of v reaching stores and calls in various ways. In
-; each function, the slot escapes (to an asm, as by RB_GC_GUARD) and holds v,
-; a pointer into v is taken, and the GC call rb_ary_new follows the store or
-; call, before the read through the pointer.
+; each function, the slot escapes (to an asm as a memory input, as by
+; RB_GC_GUARD) and holds v, a pointer into v is taken, and the GC call
+; rb_ary_new follows the store or call, before the read through the pointer.
 @.str = private constant [2 x i8] c"x\00"
 
 declare i64 @rb_str_new_cstr(ptr)
@@ -20,7 +20,7 @@ entry:
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
   store i64 4, ptr %other
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   br i1 %c, label %a, label %b
 a:
   store ptr %s, ptr %holder
@@ -45,7 +45,7 @@ entry:
   %s = alloca [3 x i64]
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -63,7 +63,7 @@ entry:
   %s = alloca [3 x i64]
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -83,7 +83,7 @@ entry:
   %other = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -101,7 +101,7 @@ define i8 @bad_value_stored_through_select(i1 %c) {
 entry:
   %s = alloca i64
   %other = alloca i64
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   %p = select i1 %c, ptr %s, ptr %other
   store i64 %v, ptr %p
@@ -121,7 +121,7 @@ entry:
   %s = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -139,7 +139,7 @@ entry:
   %s = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -155,7 +155,7 @@ entry:
   %s = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -172,7 +172,7 @@ entry:
   %s = alloca [4 x i64]
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -192,7 +192,7 @@ j:
 define i8 @bad_address_computed_before_value(i1 %c, ptr %buf) {
 entry:
   %s = alloca [4 x i64]
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   br i1 %c, label %a, label %j
 a:
   br label %j
@@ -222,7 +222,7 @@ entry:
   %holder = alloca ptr
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   store ptr %s, ptr %holder
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
@@ -240,7 +240,7 @@ define i8 @bad_holder_set_by_call(ptr %w) {
 entry:
   %s = alloca i64
   %holder = alloca ptr
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   store ptr %s, ptr %holder
   call void @set_holder(ptr %holder)
   %v = call i64 @rb_str_new_cstr(ptr @.str)
@@ -263,7 +263,7 @@ entry:
   %args = alloca [2 x ptr]
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %field = getelementptr i8, ptr %args, i64 8
   store ptr %s, ptr %field
   %obj = inttoptr i64 %v to ptr
@@ -284,7 +284,7 @@ entry:
   %data = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %i = ptrtoint ptr %s to i64
   store i64 %i, ptr %data
   %obj = inttoptr i64 %v to ptr
@@ -304,7 +304,7 @@ entry:
   %s = alloca i64
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
@@ -323,7 +323,7 @@ entry:
   %s = alloca i64
   %other = alloca i64
   %holder = alloca ptr
-  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
   %v = call i64 @rb_str_new_cstr(ptr @.str)
   store i64 %v, ptr %s
   %obj = inttoptr i64 %v to ptr
