@@ -200,7 +200,10 @@ class TestGCGuardCheck < Test::Unit::TestCase
                   "bad_slot_address_stored_to_argument",
                   "bad_slot_address_through_cmpxchg", "bad_slot_overwritten_by_asm_then_guarded",
                   "bad_slot_overwritten_by_call_then_guarded", "bad_slot_to_asm_with_memory_clobber",
-                  "bad_slot_written_by_gc_call_in_loop", "bad_volatile_slot_address_to_global"],
+                  "bad_slot_written_by_gc_call_in_loop", "bad_volatile_slot_address_to_global",
+                  "bad_integer_round_trip_to_value", "bad_integer_address_advanced_in_loop_to_store",
+                  "bad_store_through_frozen_address", "bad_slot_overwritten_by_external_call",
+                  "bad_integer_arithmetic_9", "bad_holder_copied_to_global"].sort,
                  reported_functions("slot_writes.ll"))
     # Found by the checks before the confirmation on one path, which does not
     # take such a slot either, rather than giving up

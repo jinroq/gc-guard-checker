@@ -240,10 +240,12 @@ False reports:
 - A call receiving the address of a slot holding `v` is taken to store
   another value there when it returns, as `rb_string_value(&v)` does after
   converting, unless it only reads the argument (`readonly`, or `argv` of a
-  function of CRuby taking `const VALUE *argv`), which counts only for the
-  address of the slot itself, not of a variable holding it. The address is
-  followed through GEPs, phis, selects, casts, calls returning it, integers
-  (`(VALUE)&v` as the data of a callback) and allocas holding it (pointer
+  function of CRuby taking `const VALUE *argv`, or `rb_gc_guarded_ptr_val` of
+  `RB_GC_GUARD` without asm), which counts only for the address of the slot
+  itself, not of a variable holding it. The address is
+  followed through GEPs, phis, selects, casts, freezes, calls returning it,
+  integers (`(VALUE)&v` as the data of a callback, also through up to 8
+  operations on it, with the offset unknown after them) and allocas holding it (pointer
   variables, fields of a struct passed to a callback, read back from the
   offsets it is stored at), up to 4 levels of holders. An asm stores there
   only through a memory output or with a memory clobber, not a memory input

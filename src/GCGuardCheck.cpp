@@ -26,6 +26,7 @@
 #include "llvm/Passes/PassPlugin.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cassert>
 #include <functional>
 
 using namespace llvm;
@@ -735,6 +736,13 @@ std::optional<unsigned> argvPosition(const Function *F) {
   return std::nullopt;
 }
 
+// RB_GC_GUARD without asm calls these with the address of the slot, which
+// they do not store through
+bool isGuardFunction(const Function *F) {
+  return F && (F->getName() == "rb_gc_guarded_ptr_val" ||
+               F->getName() == "rb_gc_guarded_ptr");
+}
+
 // The stores and the calls that may store over the VALUE at the start of the
 // slot. Its address is followed through GEPs (with the offset from the slot,
 // unknown once it is not a constant or differs between merged paths), phis,
@@ -773,6 +781,8 @@ bool holdsOnlyOneValue(const Value *H) {
 
 // The depth of holders followed: a holder of the address of a holder ...
 constexpr unsigned MaxHolderLevel = 4;
+// The operations followed on an address as an integer
+constexpr unsigned MaxIntegerDepth = 8;
 
 SlotUses computeSlotUses(AllocaInst *Slot) {
   const DataLayout &DL = Slot->getDataLayout();
@@ -878,7 +888,8 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
     }
     if (Level == 0 &&
         ((U->getType()->isPointerTy() && CB->onlyReadsMemory(ArgNo)) ||
-         argvPosition(CB->getCalledFunction()) == ArgNo))
+         argvPosition(CB->getCalledFunction()) == ArgNo ||
+         isGuardFunction(CB->getCalledFunction())))
       return;
     Uses.Calls.insert(CB);
   };
@@ -917,9 +928,11 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   };
   // An address of Level converted to the integer Int: it may reach calls (as
   // the data of a callback), be converted back, or be stored to an alloca
-  // Computed on (tagged, or with an offset), it is followed the same way with
-  // the offset unknown. Compared, it stores nothing. Any other use is not
+  // Computed on (tagged, or with an offset, also around a loop), it is
+  // followed the same way with the offset unknown, up to MaxIntegerDepth
+  // operations. Compared or returned, it stores nothing. Any other use is not
   // followed, and the slot is not taken to hold anything.
+  SmallPtrSet<Value *, 16> IntegersSeen;
   std::function<void(Value *, const Addr &, unsigned)> FollowInteger =
       [&](Value *Int, const Addr &A, unsigned Depth) {
         for (Use &IU : Int->uses()) {
@@ -927,22 +940,29 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
           if (auto *CB = dyn_cast<CallBase>(IUsr))
             AddCall(CB, IU, A.Level);
           else if (isa<IntToPtrInst>(IUsr))
-            Push({IUsr, A.Level, std::nullopt, false, std::nullopt, nullptr});
+            Push({IUsr, A.Level, A.Off, false, A.HOff, A.Root});
           else if (auto *SI = dyn_cast<StoreInst>(IUsr)) {
             if (SI->getValueOperand() == Int)
-              AddHolder(SI->getPointerOperand(),
-                        {Int, A.Level, std::nullopt, false, std::nullopt,
-                         nullptr},
-                        false);
+              AddHolder(SI->getPointerOperand(), A, false);
           }
-          else if (isa<ICmpInst>(IUsr))
+          else if (isa<ICmpInst, ReturnInst>(IUsr))
             continue;
-          else if (isa<BinaryOperator, CastInst, PHINode, SelectInst>(IUsr) &&
-                   Depth < 8)
+          else if (isa<BinaryOperator, CastInst, PHINode, SelectInst,
+                       FreezeInst>(IUsr)) {
+            if (!IntegersSeen.insert(IUsr).second)
+              continue;
+            if (Depth >= MaxIntegerDepth) {
+              Uses.Incomplete = true;
+              continue;
+            }
+            // A freeze or a cast keeps the value
+            bool Same = isa<FreezeInst, BitCastInst>(IUsr);
             FollowInteger(IUsr,
-                          {IUsr, A.Level, std::nullopt, false, std::nullopt,
-                           nullptr},
-                          Depth + 1);
+                          {IUsr, A.Level, Same ? A.Off : std::nullopt, false,
+                           Same ? A.HOff : std::nullopt,
+                           Same ? A.Root : nullptr},
+                          Same ? Depth : Depth + 1);
+          }
           else
             Uses.Incomplete = true;
         }
@@ -955,6 +975,7 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
     Uses = SlotUses();
     Seen.clear();
     Worklist.clear();
+    IntegersSeen.clear();
     Push({Slot, 0, int64_t(0), true, std::nullopt, nullptr});
     while (!Worklist.empty()) {
       Addr A = Worklist.pop_back_val();
@@ -981,7 +1002,7 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
             continue;
           Push({Usr, A.Level, A.Off, false, A.HOff, A.Root});
         }
-        else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
+        else if (isa<BitCastInst, AddrSpaceCastInst, FreezeInst>(Usr))
           Push({Usr, A.Level, A.Off, A.Only, A.HOff, A.Root});
         else if (isa<PtrToIntInst>(Usr))
           FollowInteger(Usr, A, 0);
@@ -1933,10 +1954,8 @@ public:
           InitialSlots = uint64_t(1) << It->second;
     for (AllocaInst *Slot : Slots) {
       const SlotUses &Uses = collectSlotUses(Slot);
-      if (Uses.Incomplete) {
-        Overflow = true;
-        return;
-      }
+      // Slots with unknown stores are not in memory, so not added
+      assert(!Uses.Incomplete && "slot with unknown stores tracked");
       uint64_t SlotBit = uint64_t(1) << SlotIndex[Slot];
       for (Instruction *Addr : Uses.Addresses)
         if (!AddrIndex.count(Addr)) {

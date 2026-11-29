@@ -56,8 +56,7 @@ entry:
   ret i8 %ch
 }
 
-; The same with a call receiving the address of the slot (as
-; rb_string_value(&v)), not the GC call. Reported.
+; The same with a memcpy over the slot, not the GC call. Reported.
 define i8 @bad_slot_overwritten_by_call_then_guarded() {
 entry:
   %s = alloca i64
@@ -375,5 +374,323 @@ loop:
 
 exit:
   call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+declare ptr @rb_gc_guarded_ptr_val(ptr, i64)
+@g_buf = global [2 x ptr] zeroinitializer
+
+; The address of the slot is converted to an integer and back, and a store
+; through it is at 8, past v. Not reported.
+define i8 @ok_integer_round_trip_past_value() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i = ptrtoint ptr %s to i64
+  %p = inttoptr i64 %i to ptr
+  %q = getelementptr i8, ptr %p, i64 8
+  store i64 0, ptr %q
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same, but the store is at 0, over v. Reported (boundary).
+define i8 @bad_integer_round_trip_to_value() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i = ptrtoint ptr %s to i64
+  %p = inttoptr i64 %i to ptr
+  store i64 0, ptr %p
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot as an integer is advanced in a loop and only
+; compared. Not reported.
+define i8 @ok_integer_address_advanced_in_loop(i64 %end) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %start = ptrtoint ptr %s to i64
+  br label %loop
+
+loop:
+  %a = phi i64 [ %start, %entry ], [ %a.next, %loop ]
+  %a.next = add i64 %a, 8
+  %done = icmp ult i64 %a.next, %end
+  br i1 %done, label %loop, label %exit
+
+exit:
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same, with a store through each address, the first over v. Reported.
+define i8 @bad_integer_address_advanced_in_loop_to_store(i64 %end) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %start = ptrtoint ptr %s to i64
+  br label %loop
+
+loop:
+  %a = phi i64 [ %start, %entry ], [ %a.next, %loop ]
+  %ap = inttoptr i64 %a to ptr
+  store i64 0, ptr %ap
+  %a.next = add i64 %a, 8
+  %done = icmp ult i64 %a.next, %end
+  br i1 %done, label %loop, label %exit
+
+exit:
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot is frozen and only compared. Not reported.
+define i8 @ok_slot_address_frozen() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %fz = freeze ptr %s
+  %c = icmp eq ptr %fz, null
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; A store over v through the frozen address. Reported.
+define i8 @bad_store_through_frozen_address() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %fz = freeze ptr %s
+  store i64 0, ptr %fz
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot, as an integer, is returned, which stores nothing.
+; Not reported.
+define i64 @ok_slot_address_returned_as_integer() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  %i = ptrtoint ptr %s to i64
+  %r = add i64 %i, 0
+  ret i64 %r
+}
+
+; The same as a pointer. Not reported.
+define ptr @ok_slot_address_returned() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret ptr %s
+}
+
+; rb_gc_guarded_ptr_val, RB_GC_GUARD without asm, receives the address of the
+; slot and does not store there. Not reported.
+define i8 @ok_guarded_ptr_val_before_gc_call() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %g = call ptr @rb_gc_guarded_ptr_val(ptr %s, i64 %v)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; A function not known receives the address of the slot, as
+; rb_string_value(&v), and may store over v before the GC call. Reported.
+define i8 @bad_slot_overwritten_by_external_call() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  call void @may_overwrite(ptr %s)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot as an integer goes through 7 additions (the limit
+; is 8) and is compared. Not reported.
+define i8 @ok_integer_arithmetic_7() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  %i1 = add i64 %i0, 1
+  %i2 = add i64 %i1, 1
+  %i3 = add i64 %i2, 1
+  %i4 = add i64 %i3, 1
+  %i5 = add i64 %i4, 1
+  %i6 = add i64 %i5, 1
+  %i7 = add i64 %i6, 1
+  %c = icmp eq i64 %i7, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot as an integer goes through 8 additions (the limit
+; is 8) and is compared. Not reported (boundary).
+define i8 @ok_integer_arithmetic_8() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  %i1 = add i64 %i0, 1
+  %i2 = add i64 %i1, 1
+  %i3 = add i64 %i2, 1
+  %i4 = add i64 %i3, 1
+  %i5 = add i64 %i4, 1
+  %i6 = add i64 %i5, 1
+  %i7 = add i64 %i6, 1
+  %i8 = add i64 %i7, 1
+  %c = icmp eq i64 %i8, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; Through 9 additions, over the limit, it is not followed, and the slot is
+; not taken to hold v. Reported (boundary).
+define i8 @bad_integer_arithmetic_9() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  %i1 = add i64 %i0, 1
+  %i2 = add i64 %i1, 1
+  %i3 = add i64 %i2, 1
+  %i4 = add i64 %i3, 1
+  %i5 = add i64 %i4, 1
+  %i6 = add i64 %i5, 1
+  %i7 = add i64 %i6, 1
+  %i8 = add i64 %i7, 1
+  %i9 = add i64 %i8, 1
+  %c = icmp eq i64 %i9, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot is in a struct, whose other field is cleared by a
+; memset, which does not store over v. Not reported.
+define i8 @ok_memset_holder() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %h = alloca [2 x ptr]
+  store ptr %s, ptr %h
+  %h8 = getelementptr i8, ptr %h, i64 8
+  call void @llvm.memset.p0.i64(ptr %h8, i8 0, i64 8, i1 false)
+  %l = load volatile ptr, ptr %h
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The struct holding the address of the slot is copied to a global, through
+; which v may be overwritten unseen. Reported.
+define i8 @bad_holder_copied_to_global() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %h = alloca [2 x ptr]
+  store ptr %s, ptr %h
+  call void @llvm.memcpy.p0.p0.i64(ptr @g_buf, ptr %h, i64 16, i1 false)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
   ret i8 %ch
 }
