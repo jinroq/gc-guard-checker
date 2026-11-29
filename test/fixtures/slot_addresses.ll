@@ -208,3 +208,140 @@ j:
   %ch = load i8, ptr %ptr
   ret i8 %ch
 }
+
+declare void @read_holder(ptr readonly)
+declare void @set_holder(ptr)
+declare ptr @identity(ptr returned readnone) memory(none) nounwind willreturn
+
+; A call receiving the address of a pointer variable holding the address of
+; the slot only reads the variable, but may store through the address it
+; reads there. Reported.
+define i8 @bad_holder_to_call_reading_it() {
+entry:
+  %s = alloca i64
+  %holder = alloca ptr
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  store ptr %s, ptr %holder
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  call void @read_holder(ptr %holder)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The pointer variable is stored only the address of the slot, but its own
+; address is passed to a call, which may store another address there, so v
+; stored through it may not be in the slot. Reported.
+define i8 @bad_holder_set_by_call(ptr %w) {
+entry:
+  %s = alloca i64
+  %holder = alloca ptr
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  store ptr %s, ptr %holder
+  call void @set_holder(ptr %holder)
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %p = load ptr, ptr %holder
+  store i64 %v, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot is in a field of a struct, whose address is passed
+; to a callback (rb_protect(func, (VALUE)&args, &state)), which may store over
+; v through the field. Reported.
+define i8 @bad_slot_address_in_struct_field(ptr %func) {
+entry:
+  %s = alloca i64
+  %args = alloca [2 x ptr]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  %field = getelementptr i8, ptr %args, i64 8
+  store ptr %s, ptr %field
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %ai = ptrtoint ptr %args to i64
+  call void @protect(ptr %func, i64 %ai)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot as an integer is in a local variable before it is
+; passed to the callback. Reported.
+define i8 @bad_slot_address_as_integer_in_variable(ptr %func) {
+entry:
+  %s = alloca i64
+  %data = alloca i64
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  %i = ptrtoint ptr %s to i64
+  store i64 %i, ptr %data
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %d = load i64, ptr %data
+  call void @protect(ptr %func, i64 %d)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; A call returning its argument, the address of the slot, and a store over v
+; through what it returns. Reported.
+define i8 @bad_store_through_returned_address() {
+entry:
+  %s = alloca i64
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %r = call ptr @identity(ptr %s)
+  store i64 0, ptr %r
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; v is taken out of the slot, then stored through a pointer variable holding
+; the address of the slot or of another one by the path, so it may not be in
+; the slot. Reported.
+define i8 @bad_value_stored_through_ambiguous_holder(i1 %c) {
+entry:
+  %s = alloca i64
+  %other = alloca i64
+  %holder = alloca ptr
+  call void asm sideeffect "", "r,~{memory}"(ptr %s)
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %a, label %b
+a:
+  store ptr %s, ptr %holder
+  br label %j
+b:
+  store ptr %other, ptr %holder
+  br label %j
+j:
+  store i64 0, ptr %s
+  %p = load ptr, ptr %holder
+  store i64 %v, ptr %p
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  %o = load i64, ptr %other
+  ret i8 %ch
+}

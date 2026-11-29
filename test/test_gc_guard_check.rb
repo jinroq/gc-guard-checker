@@ -174,8 +174,11 @@ class TestGCGuardCheck < Test::Unit::TestCase
 
   def test_addresses_of_slots
     assert_equal(["bad_address_computed_before_value", "bad_ambiguous_holder", "bad_gep_back_to_slot",
-                  "bad_slot_address_as_integer", "bad_slot_to_other_argument_of_function_reading_values",
-                  "bad_store_through_phi_pointing_to_slot", "bad_store_through_select",
+                  "bad_holder_set_by_call", "bad_holder_to_call_reading_it", "bad_slot_address_as_integer",
+                  "bad_slot_address_as_integer_in_variable", "bad_slot_address_in_struct_field",
+                  "bad_slot_to_other_argument_of_function_reading_values",
+                  "bad_store_through_phi_pointing_to_slot", "bad_store_through_returned_address",
+                  "bad_store_through_select", "bad_value_stored_through_ambiguous_holder",
                   "bad_value_stored_through_select"],
                  reported_functions("slot_addresses.ll"))
   end

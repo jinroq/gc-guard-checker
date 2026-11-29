@@ -13,6 +13,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
@@ -499,11 +500,30 @@ bool mergesWith(Value *W, const SmallPtrSet<Value *, 8> &Aliases) {
 // Returns the slot that the pointer points to. RB_GC_GUARD(v) = ... stores
 // through a pointer loaded from another alloca that holds the address of the
 // slot.
+// Whether the alloca H, holding addresses, is accessed only by loads from it
+// and stores to it (and an asm, as by RB_GC_GUARD): otherwise a call
+// receiving its address, or a store through a copy of it, may store another
+// address there.
+bool isPrivateHolder(const AllocaInst *H) {
+  return all_of(H->uses(), [&](const Use &U) {
+    const User *Usr = U.getUser();
+    if (auto *LI = dyn_cast<LoadInst>(Usr))
+      return LI->getPointerOperand() == H;
+    if (auto *SI = dyn_cast<StoreInst>(Usr))
+      return SI->getPointerOperand() == H;
+    if (auto *CB = dyn_cast<CallBase>(Usr))
+      return CB->isInlineAsm() || CB->isLifetimeStartOrEnd() ||
+             isa<DbgInfoIntrinsic>(CB);
+    return false;
+  });
+}
+
 AllocaInst *resolveSlot(Value *Ptr, unsigned Depth = 0) {
   if (auto *AI = dyn_cast<AllocaInst>(Ptr))
     return AI;
   auto *LI = dyn_cast<LoadInst>(Ptr);
-  if (!LI || Depth >= 4 || !isa<AllocaInst>(LI->getPointerOperand()))
+  if (!LI || Depth >= 4 || !isa<AllocaInst>(LI->getPointerOperand()) ||
+      !isPrivateHolder(cast<AllocaInst>(LI->getPointerOperand())))
     return nullptr;
   AllocaInst *Found = nullptr;
   for (User *U : LI->getPointerOperand()->users()) {
@@ -686,9 +706,30 @@ struct SlotUses {
   SmallSetVector<CallBase *, 4> Calls;
   // The instructions computing an address of the slot (Level 0)
   SmallSetVector<Instruction *, 8> Addresses;
+  // Whether holders deeper than followed were left out
+  bool Incomplete = false;
 };
 
-SlotUses collectSlotUses(AllocaInst *Slot) {
+// Whether the alloca H holds only what one store puts there, so that a
+// value loaded from it is that one (an address of the slot only)
+bool holdsOnlyOneValue(const Value *H) {
+  auto *AI = dyn_cast<AllocaInst>(H);
+  if (!AI || !isPrivateHolder(AI))
+    return false;
+  const Value *Stored = nullptr;
+  for (const User *U : AI->users())
+    if (auto *SI = dyn_cast<StoreInst>(U)) {
+      if (Stored && Stored != SI->getValueOperand())
+        return false;
+      Stored = SI->getValueOperand();
+    }
+  return true;
+}
+
+// The depth of holders followed: a holder of the address of a holder ...
+constexpr unsigned MaxHolderLevel = 4;
+
+SlotUses computeSlotUses(AllocaInst *Slot) {
   const DataLayout &DL = Slot->getDataLayout();
   const int64_t ValueSize = DL.getPointerSize();
   // An address of the slot (Level 0), or of an alloca holding addresses of the
@@ -707,8 +748,10 @@ SlotUses collectSlotUses(AllocaInst *Slot) {
       Seen;
   auto Push = [&](Value *V, unsigned Level, std::optional<int64_t> Off,
                   bool Only) {
-    if (Level > 4)
+    if (Level > MaxHolderLevel) {
+      Uses.Incomplete = true;
       return;
+    }
     if (auto *I = dyn_cast<Instruction>(V); I && Level == 0 && V != Slot)
       Uses.Addresses.insert(I);
     auto [It, New] = Seen.try_emplace({V, Level}, Off, Only);
@@ -739,15 +782,37 @@ SlotUses collectSlotUses(AllocaInst *Slot) {
       return false;
     return !Size || *Off + int64_t(*Size) > 0;
   };
-  auto AddCall = [&](CallBase *CB, Use &U) {
+  // A call receiving an address of Level. Only for the address of the slot
+  // itself, reading through it does not store there: through the address of
+  // a holder, it may read the address of the slot and store through that.
+  auto AddCall = [&](CallBase *CB, Use &U, unsigned Level) {
     if (!CB->isArgOperand(&U) || CB->isInlineAsm() ||
         CB->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(CB))
       return;
     unsigned ArgNo = CB->getArgOperandNo(&U);
-    if ((U->getType()->isPointerTy() && CB->onlyReadsMemory(ArgNo)) ||
-        argvPosition(CB->getCalledFunction()) == ArgNo)
+    if (Level == 0 &&
+        ((U->getType()->isPointerTy() && CB->onlyReadsMemory(ArgNo)) ||
+         argvPosition(CB->getCalledFunction()) == ArgNo))
       return;
     Uses.Calls.insert(CB);
+  };
+  // An address stored to Q: the alloca it is in (also a field of a struct)
+  // holds it
+  auto AddHolder = [&](Value *Q, const Addr &A, bool Only) {
+    if (auto *H = dyn_cast<AllocaInst>(getUnderlyingObject(Q)))
+      Push(H, A.Level + 1, A.Off, Only && H == Q);
+  };
+  // An address of Level converted to the integer Int: it may reach calls (as
+  // the data of a callback), be converted back, or be stored to an alloca
+  auto FollowInteger = [&](Value *Int, const Addr &A) {
+    for (Use &IU : Int->uses())
+      if (auto *CB = dyn_cast<CallBase>(IU.getUser()))
+        AddCall(CB, IU, A.Level);
+      else if (isa<IntToPtrInst>(IU.getUser()))
+        Push(IU.getUser(), A.Level, A.Off, false);
+      else if (auto *SI = dyn_cast<StoreInst>(IU.getUser());
+               SI && SI->getValueOperand() == Int)
+        AddHolder(SI->getPointerOperand(), A, false);
   };
   while (!Worklist.empty()) {
     Addr A = Worklist.pop_back_val();
@@ -773,13 +838,8 @@ SlotUses collectSlotUses(AllocaInst *Slot) {
       }
       else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
         Push(Usr, A.Level, A.Off, A.Only);
-      else if (isa<PtrToIntInst>(Usr)) {
-        for (Use &IU : Usr->uses())
-          if (auto *CB = dyn_cast<CallBase>(IU.getUser()))
-            AddCall(CB, IU);
-          else if (isa<IntToPtrInst>(IU.getUser()))
-            Push(IU.getUser(), A.Level, A.Off, false);
-      }
+      else if (isa<PtrToIntInst>(Usr))
+        FollowInteger(Usr, A);
       else if (auto *SI = dyn_cast<StoreInst>(Usr)) {
         if (SI->getPointerOperand() == A.V && A.Level == 0) {
           uint64_t Size = DL.getTypeStoreSize(SI->getValueOperand()->getType());
@@ -792,25 +852,43 @@ SlotUses collectSlotUses(AllocaInst *Slot) {
         }
         // Stored to an alloca, which then holds the address
         else if (SI->getValueOperand() == A.V)
-          if (auto *Holder = dyn_cast<AllocaInst>(SI->getPointerOperand()))
-            Push(Holder, A.Level + 1, A.Off, A.Only);
+          AddHolder(SI->getPointerOperand(), A, A.Only);
       }
       else if (auto *LI = dyn_cast<LoadInst>(Usr)) {
-        // From a holder: the address of the level below. Only of the slot if
-        // the holder holds nothing else.
-        if (A.Level > 0 && LI->getPointerOperand() == A.V &&
-            LI->getType()->isPointerTy())
-          Push(LI, A.Level - 1, A.Off,
-               A.Only && (A.Level > 1 || resolveSlot(LI) == Slot));
+        // From a holder: the address of the level below, as a pointer or an
+        // integer. Only of the slot if the holder holds nothing else.
+        if (A.Level == 0 || LI->getPointerOperand() != A.V)
+          continue;
+        Addr Below{LI, A.Level - 1, A.Off, A.Only && holdsOnlyOneValue(A.V)};
+        if (LI->getType()->isPointerTy())
+          Push(LI, Below.Level, Below.Off, Below.Only);
+        else if (LI->getType()->isIntegerTy())
+          FollowInteger(LI, Below);
       }
       else if (auto *CB = dyn_cast<CallBase>(Usr)) {
+        // A call returning the address it receives
+        if (CB->getReturnedArgOperand() == A.V ||
+            (returnsFirstArgument(*CB) && CB->arg_size() > 0 &&
+             CB->getArgOperand(0) == A.V && CB->getType()->isPointerTy()))
+          Push(CB, A.Level, A.Off, A.Only);
         if (A.Level == 0 && !Overlaps(A.Off, std::nullopt))
           continue;
-        AddCall(CB, U);
+        AddCall(CB, U, A.Level);
       }
     }
   }
   return Uses;
+}
+
+// The results of computeSlotUses, kept during the run of the pass on a
+// module, which does not change the IR
+DenseMap<const AllocaInst *, SlotUses> SlotUsesCache;
+
+const SlotUses &collectSlotUses(AllocaInst *Slot) {
+  auto It = SlotUsesCache.find(Slot);
+  if (It == SlotUsesCache.end())
+    It = SlotUsesCache.try_emplace(Slot, computeSlotUses(Slot)).first;
+  return It->second;
 }
 
 SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot) {
@@ -821,7 +899,7 @@ SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot) {
 }
 
 SmallVector<CallBase *, 4> callsWritingTo(AllocaInst *Slot) {
-  auto Calls = collectSlotUses(Slot).Calls;
+  const auto &Calls = collectSlotUses(Slot).Calls;
   return SmallVector<CallBase *, 4>(Calls.begin(), Calls.end());
 }
 
@@ -1684,7 +1762,11 @@ public:
         if (auto It = SlotIndex.find(Slot); It != SlotIndex.end())
           InitialSlots = uint64_t(1) << It->second;
     for (AllocaInst *Slot : Slots) {
-      SlotUses Uses = collectSlotUses(Slot);
+      const SlotUses &Uses = collectSlotUses(Slot);
+      if (Uses.Incomplete) {
+        Overflow = true;
+        return;
+      }
       uint64_t SlotBit = uint64_t(1) << SlotIndex[Slot];
       for (Instruction *Addr : Uses.Addresses)
         if (!AddrIndex.count(Addr)) {
@@ -1917,9 +1999,11 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
     CallerAnalysis CA(FAM);
+    SlotUsesCache.clear();
     for (Function &F : M)
       if (!F.isDeclaration())
         checkFunction(F, FAM, CA);
+    SlotUsesCache.clear();
     return PreservedAnalyses::all();
   }
 
