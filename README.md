@@ -247,9 +247,12 @@ False reports:
   variables, fields of a struct passed to a callback, read back from the
   offsets it is stored at), up to 4 levels of holders. An asm stores there
   only through a memory output or with a memory clobber, not a memory input
-  as by `RB_GC_GUARD`. When the address is held deeper, or stored to memory
-  other than an alloca, the slot is not taken to hold `v`. A function storing
-  there before triggering GC is not seen.
+  as by `RB_GC_GUARD`. A holder copied by `memcpy` holds the same addresses.
+  When the address is held deeper, stored to memory other than an alloca, or
+  used in a way not followed (a cmpxchg, an aggregate, ...), the slot is not
+  taken to hold `v`, so that an unexpected use leads to a report rather than
+  to a missed one. A function storing there before triggering GC is not
+  seen.
 - The confirmation on one path gives up, keeping the report, beyond 64 values
   that are `v` or derived from it, 32 slots, 8 values `v` is made from as is
   (`v = rb_io_taint_check(x)`, counting `v`), 200000 blocks scanned for a call,

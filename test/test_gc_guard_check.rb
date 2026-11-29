@@ -194,6 +194,20 @@ class TestGCGuardCheck < Test::Unit::TestCase
     refute_includes(unconfirmed, "bad_holders_at_limit")
   end
 
+  def test_writes_to_slots_and_uses_not_followed
+    assert_equal(["bad_address_stored_through_holder_pointer", "bad_asm_output_slot_and_input_other",
+                  "bad_memcpy_in_holder", "bad_slot_address_integer_in_aggregate",
+                  "bad_slot_address_stored_to_argument",
+                  "bad_slot_address_through_cmpxchg", "bad_slot_overwritten_by_asm_then_guarded",
+                  "bad_slot_overwritten_by_call_then_guarded", "bad_slot_to_asm_with_memory_clobber",
+                  "bad_slot_written_by_gc_call_in_loop", "bad_volatile_slot_address_to_global"],
+                 reported_functions("slot_writes.ll"))
+    # Found by the checks before the confirmation on one path, which does not
+    # take such a slot either, rather than giving up
+    unconfirmed = analyze("slot_writes.ll").lines.grep(/\[unconfirmed\]/).map { |l| l[REPORT_RE, 1] }
+    refute_includes(unconfirmed, "bad_volatile_slot_address_to_global")
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))

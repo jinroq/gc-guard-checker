@@ -545,7 +545,6 @@ bool isPrivateHolder(const AllocaInst *H) {
 // Returns the slot that the pointer points to. RB_GC_GUARD(v) = ... stores
 // through a pointer loaded from another alloca that holds the address of the
 // slot.
-
 AllocaInst *resolveSlot(Value *Ptr, unsigned Depth = 0) {
   if (auto *AI = dyn_cast<AllocaInst>(Ptr))
     return AI;
@@ -568,6 +567,9 @@ AllocaInst *resolveSlot(Value *Ptr, unsigned Depth = 0) {
 
 // The stores to the slot, including ones through pointers to it
 SmallVector<StoreInst *, 8> storesTo(AllocaInst *Slot);
+
+// The calls that may store to the slot, when they return
+SmallVector<CallBase *, 4> callsWritingTo(AllocaInst *Slot);
 
 // Whether the stores to the slot may not all be known: its address is held
 // deeper than followed, or stored to memory other than an alloca
@@ -592,6 +594,12 @@ bool mayBeOverwrittenBetween(AllocaInst *Slot, const Value *A,
         R.reachesAfterWithSameValue(A, SI, C))
       return true;
   }
+  // A call storing to the slot does so when it returns, so C itself does so
+  // after GC, which counts only when C is reached again (in a loop)
+  for (CallBase *CB : callsWritingTo(Slot))
+    if (CB != From && R.reachesAfterWithSameValue(A, From, CB) &&
+        R.reachesAfterWithSameValue(A, CB, C))
+      return true;
   return false;
 }
 
@@ -874,43 +882,71 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
       return;
     Uses.Calls.insert(CB);
   };
-  // An address stored to Q: the allocas Q may point into (also a field of a
-  // struct, or one chosen by a select) hold it at the offset of Q there.
-  // Stored to other memory, it is not followed.
-  auto AddHolder = [&](Value *Q, const Addr &A, bool Only) {
+  // Addresses of Level - 1 put at Q (stored there, or copied by memcpy with
+  // the offset unknown): the allocas Q may point into (also a field of a
+  // struct, one chosen by a select, or one a pointer variable holds the
+  // address of only) hold them at the offset of Q there. Put in other memory,
+  // they are not followed, and the slot is not taken to hold anything.
+  auto PutInHolders = [&](Value *Q, unsigned Level, std::optional<int64_t> Off,
+                          bool Only, bool OffsetKnown) {
     SmallVector<const Value *, 4> Objects;
     getUnderlyingObjects(Q, Objects);
     for (const Value *O : Objects) {
       auto *H = dyn_cast<AllocaInst>(const_cast<Value *>(O));
+      if (!H)
+        H = resolveSlot(const_cast<Value *>(O));
       if (!H) {
         Uses.Incomplete = true;
         continue;
       }
       APInt Delta(DL.getIndexTypeSizeInBits(Q->getType()), 0);
       std::optional<int64_t> At;
-      if (Q->stripAndAccumulateConstantOffsets(DL, Delta, true) == H)
+      if (OffsetKnown && Q->stripAndAccumulateConstantOffsets(DL, Delta, true) == O)
         At = Delta.getSExtValue();
-      auto &Offsets = HolderOffsets[{H, A.Level + 1}];
+      auto &Offsets = HolderOffsets[{H, Level}];
       if (!is_contained(Offsets, At)) {
         Offsets.push_back(At);
         OffsetsChanged = true;
       }
-      Push({H, A.Level + 1, A.Off, Only && Q == H && Objects.size() == 1,
-            int64_t(0), H});
+      Push({H, Level, Off, Only && Q == H && Objects.size() == 1, int64_t(0),
+            H});
     }
+  };
+  auto AddHolder = [&](Value *Q, const Addr &A, bool Only) {
+    PutInHolders(Q, A.Level + 1, A.Off, Only, true);
   };
   // An address of Level converted to the integer Int: it may reach calls (as
   // the data of a callback), be converted back, or be stored to an alloca
-  auto FollowInteger = [&](Value *Int, const Addr &A) {
-    for (Use &IU : Int->uses())
-      if (auto *CB = dyn_cast<CallBase>(IU.getUser()))
-        AddCall(CB, IU, A.Level);
-      else if (isa<IntToPtrInst>(IU.getUser()))
-        Push({IU.getUser(), A.Level, A.Off, false, A.HOff, A.Root});
-      else if (auto *SI = dyn_cast<StoreInst>(IU.getUser());
-               SI && SI->getValueOperand() == Int)
-        AddHolder(SI->getPointerOperand(), A, false);
-  };
+  // Computed on (tagged, or with an offset), it is followed the same way with
+  // the offset unknown. Compared, it stores nothing. Any other use is not
+  // followed, and the slot is not taken to hold anything.
+  std::function<void(Value *, const Addr &, unsigned)> FollowInteger =
+      [&](Value *Int, const Addr &A, unsigned Depth) {
+        for (Use &IU : Int->uses()) {
+          User *IUsr = IU.getUser();
+          if (auto *CB = dyn_cast<CallBase>(IUsr))
+            AddCall(CB, IU, A.Level);
+          else if (isa<IntToPtrInst>(IUsr))
+            Push({IUsr, A.Level, std::nullopt, false, std::nullopt, nullptr});
+          else if (auto *SI = dyn_cast<StoreInst>(IUsr)) {
+            if (SI->getValueOperand() == Int)
+              AddHolder(SI->getPointerOperand(),
+                        {Int, A.Level, std::nullopt, false, std::nullopt,
+                         nullptr},
+                        false);
+          }
+          else if (isa<ICmpInst>(IUsr))
+            continue;
+          else if (isa<BinaryOperator, CastInst, PHINode, SelectInst>(IUsr) &&
+                   Depth < 8)
+            FollowInteger(IUsr,
+                          {IUsr, A.Level, std::nullopt, false, std::nullopt,
+                           nullptr},
+                          Depth + 1);
+          else
+            Uses.Incomplete = true;
+        }
+      };
   // A holder found later may have addresses stored at offsets not known when
   // loads from it were checked, so the walk is repeated until no new offset
   // is found
@@ -948,7 +984,7 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
         else if (isa<BitCastInst, AddrSpaceCastInst>(Usr))
           Push({Usr, A.Level, A.Off, A.Only, A.HOff, A.Root});
         else if (isa<PtrToIntInst>(Usr))
-          FollowInteger(Usr, A);
+          FollowInteger(Usr, A, 0);
         else if (auto *SI = dyn_cast<StoreInst>(Usr)) {
           if (SI->getPointerOperand() == A.V && A.Level == 0) {
             uint64_t Size =
@@ -976,8 +1012,17 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
           if (LI->getType()->isPointerTy())
             Push(Below);
           else if (LI->getType()->isIntegerTy())
-            FollowInteger(LI, Below);
+            FollowInteger(LI, Below, 0);
         }
+        else if (auto *MT = dyn_cast<MemTransferInst>(Usr);
+                 MT && A.Level > 0) {
+          // A copy of the holder (memcpy) holds the same addresses, at an
+          // offset not known; a copy over it puts no address of the slot
+          if (MT->getRawSource() == A.V)
+            PutInHolders(MT->getRawDest(), A.Level, A.Off, false, false);
+        }
+        else if (isa<MemSetInst>(Usr) && A.Level > 0)
+          continue;
         else if (auto *CB = dyn_cast<CallBase>(Usr)) {
           // A call returning the address it receives
           if (CB->getReturnedArgOperand() == A.V ||
@@ -988,6 +1033,11 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
             continue;
           AddCall(CB, U, A.Level);
         }
+        // Compared, or returned, it stores nothing. Any other use (a cmpxchg,
+        // an atomicrmw, an aggregate, ...) is not followed, and the slot is
+        // not taken to hold anything.
+        else if (!isa<ICmpInst, ReturnInst>(Usr))
+          Uses.Incomplete = true;
       }
     }
   } while (OffsetsChanged);
@@ -1062,7 +1112,8 @@ SlotScan scanSlots(Value *A, const SmallPtrSet<Value *, 8> &Aliases) {
     return unsigned(Slots.size() - 1);
   };
   auto HoldsAcrossCalls = [](StoreInst *SI, AllocaInst *Slot) {
-    return Slot && (SI->isVolatile() || isInMemory(Slot));
+    return Slot && !hasUnknownStores(Slot) &&
+           (SI->isVolatile() || isInMemory(Slot));
   };
   constexpr uint64_t SlotBits = (uint64_t(1) << MaxSlots) - 1;
   // What an instruction does to a bit: sets it, clears it, or copies another
@@ -1865,7 +1916,8 @@ public:
             !SameBits.count(Tracked[I]))
           continue;
         AllocaInst *Slot = resolveSlot(SI->getPointerOperand());
-        if (Slot && (SI->isVolatile() || isInMemory(Slot)))
+        if (Slot && !hasUnknownStores(Slot) &&
+            (SI->isVolatile() || isInMemory(Slot)))
           AddSlot(Slot);
       }
     }
