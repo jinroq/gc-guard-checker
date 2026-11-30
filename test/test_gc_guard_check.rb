@@ -230,6 +230,14 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_match(/\[passed by caller_of_new_value at [^\]]*fresh_values\.c:\d+\] \[origin=argument\]$/, line)
   end
 
+  def test_fresh_values_with_callers_in_other_files
+    assert_equal([], reported_functions("fresh_linked_callee.c", "-gc-guard-check-fresh-only"))
+    reports = analyze_linked(%w[fresh_linked_callee.c fresh_linked_caller.c],
+                             "-gc-guard-check-fresh-only").lines.grep(REPORT_RE)
+    assert_equal(["bad_callee_in_other_file"], reports.map { |l| l[REPORT_RE, 1] }.uniq)
+    assert_match(/\[passed by caller_in_other_file at [^\]]*fresh_linked_caller\.c:\d+\]/, reports.first)
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))
@@ -295,6 +303,22 @@ class TestGCGuardCheck < Test::Unit::TestCase
       run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-Wno-macro-redefined",
            "-I#{RUBY_SRC}/include", "-I#{arch_include}", path, "-o", ll)
       run_pass(ll, *pass_args)
+    end
+  end
+
+  # Compiles the fixtures and links them into one module, as for a whole
+  # program, before running the pass
+  def analyze_linked(fixtures, *pass_args)
+    Dir.mktmpdir do |dir|
+      lls = fixtures.map.with_index do |fixture, i|
+        ll = File.join(dir, "#{i}.ll")
+        run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-Wno-macro-redefined",
+             "-I#{RUBY_SRC}/include", "-I#{arch_include}", File.join(FIXTURES, fixture), "-o", ll)
+        ll
+      end
+      linked = File.join(dir, "linked.ll")
+      run!(File.join(LLVM_BIN, "llvm-link"), "-S", *lls, "-o", linked)
+      run_pass(linked, *pass_args)
     end
   end
 

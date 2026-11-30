@@ -175,7 +175,15 @@ does not keep it across the call. That caller is named in the report:
 ```
 
 A value loaded from memory is taken as referred to from there. Callers in
-other files are not seen.
+other files are seen when the files are linked into one module: after
+`tool/run-cruby.sh`,
+
+```sh
+tool/run-cruby-linked.sh out
+```
+
+links the IR of the CRuby core (not the extensions) and writes the reports
+in this mode to `out/core-fresh.txt`.
 
 ## Triaging reports
 
