@@ -290,6 +290,11 @@ bool isKnownNonGCFunction(StringRef Name) {
       "crc32_z",
       "adler32",
       "adler32_z",
+      // Writes the message with C functions (vsnprintf) and ends the
+      // process, so a pointer it receives is read before anything could
+      // trigger GC. Unlike it, rb_raise formats the message while
+      // allocating it.
+      "rb_bug",
       // The following may GC only on paths that raise and never return, so
       // they have not triggered GC when they return normally.
       // Only raises if fptr is NULL

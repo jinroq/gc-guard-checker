@@ -47,3 +47,24 @@ VALUE bad_similar_name_to_non_gc_function(VALUE str, VALUE a, VALUE b)
     rb_gc_writebarrier_x(a, b);
     return INT2FIX(p[0]);
 }
+
+/* rb_bug writes the message with C functions and ends the process, so the
+ * pointer it receives is read before anything could trigger GC. Not
+ * reported. */
+VALUE ok_pointer_passed_to_rb_bug(VALUE str, int n)
+{
+    const char *p = RSTRING_PTR(str);
+    if (n == 0)
+        rb_bug("bug: %s", p);
+    return INT2FIX(n);
+}
+
+/* rb_raise formats the message while allocating it, so the pointer it
+ * receives may be read after GC. Reported. */
+VALUE bad_pointer_passed_to_rb_raise(VALUE str, int n)
+{
+    const char *p = RSTRING_PTR(str);
+    if (n == 0)
+        rb_raise(rb_eArgError, "error: %s", p);
+    return INT2FIX(n);
+}
