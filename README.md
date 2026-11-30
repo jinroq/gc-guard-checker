@@ -84,8 +84,18 @@ A call is considered not to trigger GC when it
 - is in a short list of functions whose implementations were checked not to GC
   when they return: CRuby functions (`rb_gc_writebarrier`,
   `rb_io_check_closed`, ...), system calls that LLVM does not know (`send`,
-  `recv`, ...) and zlib's checksums (`crc32`, `adler32`). See
-  `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`.
+  `recv`, `setjmp`, ...) and zlib's checksums (`crc32`, `adler32`). See
+  `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`, or
+- calls a function defined in the module (not a weak definition) whose body
+  does not trigger GC by these rules, through the functions it calls in turn
+  (see `GCEffects`). GC only on the paths of the callee that raise and never
+  return does not count, as the caller does not go on there, except in a
+  function that calls `setjmp` (`EC_PUSH_TAG` uses `__builtin_setjmp`), where
+  a raise may come back. The GC itself frees objects without calling anything
+  known to trigger GC, so the functions in `gc.c` and in the `gc` directory,
+  and the entry points of the GC implementation (`rb_gc_impl_new_obj`, ...),
+  are taken to trigger GC whatever their bodies. Telling the files apart
+  needs debug info (`-g`).
 
 A `VALUE` that is only accessed as a non-Ruby struct (by its TBAA type) is
 skipped, since callbacks for `rb_rescue` and friends often receive a C pointer
@@ -242,6 +252,10 @@ Missed reports:
 - The knowledge of CRuby functions (the functions that do not trigger GC, or
   that only read `argv`) comes from reading their implementations, and
   assumes the default GC.
+- A function with a body is decided from what the IR shows. Without debug
+  info, a function of the GC that is not an entry point of the GC
+  implementation is decided from its body, which does not show that it frees
+  objects. Inline assembly is taken not to trigger GC.
 
 False reports:
 
@@ -256,8 +270,11 @@ False reports:
 - Indirect calls are treated as possibly triggering GC. In CRuby they are
   mostly callbacks (`rb_class_foreach_subclass`, the interface of random
   number generators, ...), which may run any code.
-- Calls to functions defined in the same file are treated as possibly
-  triggering GC, without looking into their bodies.
+- A function defined in the module is taken to trigger GC when any call in
+  it may, on any path that returns, even if that path is not taken for the
+  arguments of the call in question. Running the checker on each file sees
+  the bodies in that file only; link the files (see "Running on CRuby") to
+  see the rest.
 - A use of `v` by a phi at the edge from an `invoke` (or `callbr`) that may
   trigger GC is not counted, as the use is taken to be at the end of the
   block, which is the call itself. This does not happen in C.

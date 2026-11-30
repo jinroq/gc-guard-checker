@@ -16,6 +16,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -25,6 +26,7 @@
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
@@ -251,6 +253,12 @@ bool isKnownNonGCFunction(StringRef Name) {
       "rb_errno_ptr",
       // Only returns the current execution context
       "rb_current_ec",
+      // Only save the registers (see callsReturnsTwice for what a raise
+      // coming back to them means)
+      "setjmp",
+      "_setjmp",
+      "__sigsetjmp",
+      "sigsetjmp",
       // Only look up an ID table or return the size of an st_table
       // (rb_st_lookup is not here: it may call #hash and #eql? of the keys)
       "rb_id_table_lookup",
@@ -317,21 +325,147 @@ bool isLibraryCallWithoutCallback(const CallBase &CB, const Function &Callee,
   });
 }
 
-// Whether C may trigger GC. GC writes memory, so a call that only reads memory
-// (as LLVM's memory attributes tell) does not trigger GC.
-bool mayTriggerGC(const CallBase &CB, const TargetLibraryInfo &TLI) {
-  if (CB.isInlineAsm() || isa<IntrinsicInst>(CB))
+// The entry points of the GC implementation (gc/gc_impl.h) that may run GC.
+// The default GC is compiled into gc.c, where they are found as files of the
+// GC (see isInGCFiles); the names are for IR without debug info.
+bool isGCEntryFunction(StringRef Name) {
+  static const StringSet<> Names = {
+      "rb_gc_impl_start",       "rb_gc_impl_prepare_heap",
+      "rb_gc_impl_gc_rest",     "rb_gc_impl_new_obj",
+      "rb_gc_impl_malloc",      "rb_gc_impl_calloc",
+      "rb_gc_impl_realloc",     "rb_gc_impl_adjust_memory_usage",
+  };
+  return Names.contains(Name);
+}
+
+// Whether F is defined in a file of the GC: gc.c, or a file in a directory
+// named gc (the default GC in gc/default/default.c is included into gc.c).
+// The GC frees and moves objects without calling anything known to trigger
+// GC, and its entry points may be inlined into their callers, so its bodies
+// cannot tell whether they run GC.
+bool isInGCFiles(const Function &F) {
+  const DISubprogram *SP = F.getSubprogram();
+  if (!SP)
     return false;
-  if (CB.onlyReadsMemory())
-    return false;
-  if (const Function *Callee = CB.getCalledFunction()) {
+  StringRef File = SP->getFilename();
+  if (sys::path::filename(File) == "gc.c")
+    return true;
+  return any_of(make_range(sys::path::begin(File), sys::path::end(File)),
+                [](StringRef C) { return C == "gc"; });
+}
+
+// Whether F has a body that is the one run: not a declaration, and not a weak
+// definition that another one may replace at link time
+bool hasKnownBody(const Function &F) {
+  return !F.isDeclaration() && !F.isInterposable();
+}
+
+// Whether F calls setjmp, or another function that returns twice. Ruby's tags
+// (EC_PUSH_TAG) use __builtin_setjmp, which is llvm.eh.sjlj.setjmp without
+// the returns_twice attribute. A raise in a callee may come back to F, which
+// then goes on and returns normally.
+bool callsReturnsTwice(const Function &F) {
+  return any_of(instructions(F), [](const Instruction &I) {
+    auto *CB = dyn_cast<CallBase>(&I);
+    if (!CB)
+      return false;
+    if (auto *II = dyn_cast<IntrinsicInst>(CB))
+      return II->getIntrinsicID() == Intrinsic::eh_sjlj_setjmp;
+    return CB->hasFnAttr(Attribute::ReturnsTwice);
+  });
+}
+
+// Whether a call may trigger GC. A call to a function defined in the module is
+// decided from its body and the functions it calls, in turn; other calls by
+// what is known of the callee. GC writes memory, so a call that only reads
+// memory (as LLVM's memory attributes tell) does not trigger GC.
+//
+// What matters is GC before the call returns to the caller, so GC only on the
+// paths of the callee that raise and never return does not count (calls to
+// noreturn functions in a body are skipped), except in a function that calls
+// setjmp, where a raise may come back.
+class GCEffects {
+public:
+  GCEffects(Module &M, FunctionAnalysisManager &FAM) : FAM(FAM) {
+    for (Function &F : M)
+      if (hasKnownBody(F) && callsReturnsTwice(F))
+        CatchesRaise.insert(&F);
+    compute(M, /*AtAll=*/true, MayGCAtAll);
+    compute(M, /*AtAll=*/false, MayGCOnReturn);
+  }
+
+  // Whether C may trigger GC before it returns, or before control comes back
+  // to its function through setjmp
+  bool mayTriggerGC(const CallBase &C) {
+    return callMayTriggerGC(C, CatchesRaise.contains(C.getFunction()));
+  }
+
+private:
+  // With AtAll, GC on the paths where the callee raises counts
+  bool callMayTriggerGC(const CallBase &CB, bool AtAll) {
+    if (CB.isInlineAsm() || isa<IntrinsicInst>(CB))
+      return false;
+    if (CB.onlyReadsMemory())
+      return false;
+    const Function *Callee = CB.getCalledFunction();
+    if (!Callee)
+      return true;
     if (isKnownNonGCFunction(Callee->getName()))
       return false;
-    if (isLibraryCallWithoutCallback(CB, *Callee, TLI))
-      return false;
+    if (isGCEntryFunction(Callee->getName()) || isInGCFiles(*Callee))
+      return true;
+    if (hasKnownBody(*Callee))
+      return (AtAll ? MayGCAtAll : MayGCOnReturn).contains(Callee);
+    auto &TLI = FAM.getResult<TargetLibraryAnalysis>(
+        const_cast<Function &>(*CB.getFunction()));
+    return !isLibraryCallWithoutCallback(CB, *Callee, TLI);
   }
-  return true;
-}
+
+  // Whether CB makes its function trigger GC: before it returns normally, or
+  // with AtAll, at all
+  bool makesCallerTriggerGC(const CallBase &CB, bool AtAll) {
+    bool Catches = CatchesRaise.contains(CB.getFunction());
+    if (!AtAll && !Catches && CB.doesNotReturn())
+      return false;
+    return callMayTriggerGC(CB, AtAll || Catches);
+  }
+
+  // The functions with known bodies that may trigger GC, found from the calls
+  // that do and then from their callers, so that recursion is handled
+  void compute(Module &M, bool AtAll, DenseSet<const Function *> &Set) {
+    SmallVector<const Function *, 64> Worklist;
+    auto Add = [&](const Function *F) {
+      if (Set.insert(F).second)
+        Worklist.push_back(F);
+    };
+    for (Function &F : M) {
+      if (!hasKnownBody(F))
+        continue;
+      if (any_of(instructions(F), [&](Instruction &I) {
+            auto *CB = dyn_cast<CallBase>(&I);
+            return CB && makesCallerTriggerGC(*CB, AtAll);
+          }))
+        Add(&F);
+    }
+    while (!Worklist.empty()) {
+      const Function *F = Worklist.pop_back_val();
+      for (const User *U : F->users()) {
+        auto *CB = dyn_cast<CallBase>(U);
+        if (!CB || CB->getCalledFunction() != F)
+          continue;
+        const Function *Caller = CB->getFunction();
+        if (hasKnownBody(*Caller) && !Set.contains(Caller) &&
+            makesCallerTriggerGC(*CB, AtAll))
+          Add(Caller);
+      }
+    }
+  }
+
+  FunctionAnalysisManager &FAM;
+  DenseSet<const Function *> CatchesRaise;
+  DenseSet<const Function *> MayGCAtAll;
+  DenseSet<const Function *> MayGCOnReturn;
+};
 
 // If Cmp compares A and W with icmp eq/ne and the "equal" edge of its branch
 // dominates Base, returns W
@@ -2286,23 +2420,23 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
     CallerAnalysis CA(FAM);
+    GCEffects GE(M, FAM);
     SlotUsesCache.clear();
     for (Function &F : M)
       if (!F.isDeclaration())
-        checkFunction(F, FAM, CA);
+        checkFunction(F, FAM, CA, GE);
     SlotUsesCache.clear();
     return PreservedAnalyses::all();
   }
 
   static void checkFunction(Function &F, FunctionAnalysisManager &FAM,
-                            CallerAnalysis &CA) {
+                            CallerAnalysis &CA, GCEffects &GE) {
     auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
-    auto &TLI = FAM.getResult<TargetLibraryAnalysis>(F);
     const Reachability &R = CA.reachabilityOf(F);
     SmallVector<CallBase *, 16> GCCalls;
     SmallVector<IntToPtrInst *, 16> Bases;
     for (Instruction &I : instructions(F)) {
-      if (auto *CB = dyn_cast<CallBase>(&I); CB && mayTriggerGC(*CB, TLI))
+      if (auto *CB = dyn_cast<CallBase>(&I); CB && GE.mayTriggerGC(*CB))
         GCCalls.push_back(CB);
       else if (auto *ITP = dyn_cast<IntToPtrInst>(&I))
         Bases.push_back(ITP);

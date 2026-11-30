@@ -238,6 +238,19 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_match(/\[passed by caller_in_other_file at [^\]]*fresh_linked_caller\.c:\d+\]/, reports.first)
   end
 
+  def test_gc_effects_of_functions_in_module
+    assert_equal(%w[bad_allocate bad_call_hook bad_call_unknown bad_call_unknown_indirectly
+                    bad_catch_raise bad_catch_raise_libc bad_count_weak bad_gc_impl_start bad_ping_unknown
+                    bad_setjmp_in_reporting_function bad_sort],
+                 reported_functions("gc_effects.c"))
+  end
+
+  def test_gc_effects_of_functions_in_other_linked_files
+    reports = analyze_linked(%w[gc_effects_linked.c gc_effects_other.c gc.c gc/default.c])
+    assert_equal(%w[bad_gc_c bad_gc_default bad_other_allocate],
+                 reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))
