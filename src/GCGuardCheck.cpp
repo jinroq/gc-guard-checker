@@ -303,6 +303,15 @@ bool isKnownNonGCFunction(StringRef Name) {
   return Names.contains(Name);
 }
 
+// The functions of GMP's integer, rational and low-level layers (mpz_*, mpq_*
+// and mpn_*, which gmp.h names __gmpz_* and so on). GMP allocates with the
+// functions set by mp_set_memory_functions, which CRuby does not set, so they
+// are malloc and friends, and it does not call back into Ruby.
+bool isGMPFunction(StringRef Name) {
+  return Name.starts_with("__gmpz_") || Name.starts_with("__gmpq_") ||
+         Name.starts_with("__gmpn_");
+}
+
 // Functions checked to return their first argument as is
 bool returnsFirstArgument(const CallBase &CB) {
   static const StringSet<> Names = {
@@ -410,7 +419,8 @@ private:
     const Function *Callee = CB.getCalledFunction();
     if (!Callee)
       return true;
-    if (isKnownNonGCFunction(Callee->getName()))
+    if (isKnownNonGCFunction(Callee->getName()) ||
+        isGMPFunction(Callee->getName()))
       return false;
     if (isGCEntryFunction(Callee->getName()) || isInGCFiles(*Callee))
       return true;

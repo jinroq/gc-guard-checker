@@ -85,7 +85,10 @@ A call is considered not to trigger GC when it
   when they return: CRuby functions (`rb_gc_writebarrier`,
   `rb_io_check_closed`, ...), system calls that LLVM does not know (`send`,
   `recv`, `setjmp`, ...) and zlib's checksums (`crc32`, `adler32`). See
-  `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`, or
+  `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`,
+- is a function of GMP's integer, rational or low-level layers
+  (`__gmpz_*`, `__gmpq_*`, `__gmpn_*`), which allocate with `malloc` as CRuby
+  does not set GMP's memory functions, or
 - calls a function defined in the module (not a weak definition) whose body
   does not trigger GC by these rules, through the functions it calls in turn
   (see `GCEffects`). GC only on the paths of the callee that raise and never

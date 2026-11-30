@@ -245,6 +245,11 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("gc_effects.c"))
   end
 
+  def test_gmp_functions_do_not_trigger_gc
+    assert_equal(%w[bad_gmp_formatted_output bad_no_leading_underscores bad_no_underscore_after_prefix],
+                 reported_functions("gmp_calls.c"))
+  end
+
   def test_gc_effects_of_functions_in_other_linked_files
     reports = analyze_linked(%w[gc_effects_linked.c gc_effects_other.c gc.c gc/default.c])
     assert_equal(%w[bad_gc_c bad_gc_default bad_other_allocate],
