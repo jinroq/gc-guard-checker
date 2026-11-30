@@ -211,6 +211,25 @@ class TestGCGuardCheck < Test::Unit::TestCase
     refute_includes(unconfirmed, "bad_volatile_slot_address_to_global")
   end
 
+  def test_fresh_values_only
+    all = reported_functions("fresh_values.c")
+    assert_equal(%w[bad_callee_of_new_value bad_converted_value bad_external_callee_of_new_value
+                    bad_method_result ok_array_element ok_callee_of_array_elements
+                    ok_external_callee_of_kept_new_value ok_external_callee_without_callers
+                    ok_instance_variable ok_loaded_from_struct],
+                 all)
+    assert_equal(%w[bad_callee_of_new_value bad_converted_value bad_external_callee_of_new_value
+                    bad_method_result],
+                 reported_functions("fresh_values.c", "-gc-guard-check-fresh-only"))
+  end
+
+  def test_fresh_argument_report_names_the_caller
+    reports = analyze("fresh_values.c", "-gc-guard-check-fresh-only").lines.grep(REPORT_RE)
+    line = reports.find { |l| l.start_with?("gc-guard-check: bad_callee_of_new_value:") }
+    refute_nil(line)
+    assert_match(/\[passed by caller_of_new_value at [^\]]*fresh_values\.c:\d+\] \[origin=argument\]$/, line)
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))
@@ -261,27 +280,27 @@ class TestGCGuardCheck < Test::Unit::TestCase
 
   private
 
-  def reported_functions(fixture)
-    analyze(fixture).lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort
+  def reported_functions(fixture, *pass_args)
+    analyze(fixture, *pass_args).lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort
   end
 
   # A .c fixture is compiled with clang. A .ll fixture is LLVM IR written for
   # shapes that clang does not reliably produce from C (the order of phis, ...).
-  def analyze(fixture)
+  def analyze(fixture, *pass_args)
     path = File.join(FIXTURES, fixture)
-    return run_pass(path) if fixture.end_with?(".ll")
+    return run_pass(path, *pass_args) if fixture.end_with?(".ll")
 
     Dir.mktmpdir do |dir|
       ll = File.join(dir, "out.ll")
       run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-Wno-macro-redefined",
            "-I#{RUBY_SRC}/include", "-I#{arch_include}", path, "-o", ll)
-      run_pass(ll)
+      run_pass(ll, *pass_args)
     end
   end
 
-  def run_pass(ll)
+  def run_pass(ll, *pass_args)
     run!(File.join(LLVM_BIN, "opt"), "-load-pass-plugin=#{PLUGIN}",
-         "-passes=gc-guard-check", "-disable-output", ll)
+         "-passes=gc-guard-check", *pass_args, "-disable-output", ll)
   end
 
   def arch_include

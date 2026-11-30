@@ -159,6 +159,24 @@ flags (the SIMD implementations of BLAKE3) cannot be compiled by the script;
 they do not use the Ruby API. If the checker itself fails on a file, the
 reports are incomplete, so the script lists the file and exits with an error.
 
+### Reporting only new objects
+
+With `-gc-guard-check-fresh-only` (passed to `opt`), only the reports where
+`v` may be a new object referred to from nowhere else are kept: the kind found
+to be real bugs in CRuby, as an object made by a conversion (`#to_str`,
+`#to_io`) or returned by a method (`#inspect`). A value returned by a call is
+taken as such, except from functions returning an object referred to from
+elsewhere (`rb_ivar_get`, `rb_hash_aref`, `rb_ary_entry`, `rb_sym2str`, ...),
+and so is an argument when a caller in the module passes such a value and
+does not keep it across the call. That caller is named in the report:
+
+```
+... without keeping it alive [passed by rb_str_downcase at .../string.c:10280] [origin=argument]
+```
+
+A value loaded from memory is taken as referred to from there. Callers in
+other files are not seen.
+
 ## Triaging reports
 
 Most reports are not bugs, so it pays to start from the shapes that turned

@@ -24,12 +24,20 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <functional>
 
 using namespace llvm;
+
+// Keeps only the reports where v may be a new object referred to from nowhere
+// else (see CallerAnalysis::freshSource), the kind found to be real bugs
+static cl::opt<bool>
+    FreshOnly("gc-guard-check-fresh-only",
+              cl::desc("Report only values that may be new objects referred "
+                       "to from nowhere else"));
 
 namespace {
 
@@ -1461,6 +1469,19 @@ public:
 
   SlotScanCache &slotScans() { return SlotScans; }
 
+  // Whether V may be a new object referred to from nowhere else, as made by a
+  // conversion (#to_str, #to_io, ...) or a method (#inspect), rather than an
+  // object referred to by another one (an instance variable, an element, a
+  // field, ...). For an argument, a caller in the module passes such a value
+  // and does not keep it across the call: that call is returned. A function
+  // with no such caller in the module (or with callers elsewhere only) does
+  // not count. Returns std::nullopt when V is not such a value, and nullptr
+  // when it is made in this function.
+  std::optional<CallBase *> freshSource(Value *V) {
+    SmallPtrSet<Value *, 16> Visited;
+    return freshSource(V, Visited, 0);
+  }
+
   const Reachability &reachabilityOf(Function &F) {
     auto &Slot = Reach[&F];
     if (!Slot)
@@ -1580,6 +1601,77 @@ private:
       ArgCache[A] = Kept;
     MinAssumedDepth = std::min(OuterMinAssumedDepth, MinAssumedDepth);
     return Kept;
+  }
+
+  // The functions returning an object referred to from elsewhere (an instance
+  // variable, an element, a constant, the name of a symbol, ...)
+  static bool returnsExistingObject(const Function *F) {
+    static const StringSet<> Names = {
+        "rb_ivar_get", "rb_attr_get", "rb_iv_get", "rb_ivar_lookup",
+        "rb_hash_aref", "rb_hash_lookup", "rb_hash_lookup2", "rb_hash_fetch",
+        "rb_ary_entry", "rb_ary_last", "rb_ary_shift", "rb_ary_pop",
+        "rb_ary_delete_at", "rb_struct_aref", "rb_struct_getmember",
+        "rb_const_get", "rb_const_get_at", "rb_const_get_from",
+        "rb_path2class", "rb_gv_get", "rb_gvar_get", "rb_sym2str",
+        "rb_id2str", "rb_id2sym", "rb_to_symbol", "rb_obj_class",
+        "rb_class_real", "rb_class_of", "rb_singleton_class",
+        "rb_class_superclass", "rb_mod_name", "rb_iseq_path",
+        "rb_thread_current", "rb_thread_main", "rb_errinfo",
+        "rb_backref_get", "rb_lastline_get", "rb_current_receiver",
+        "rb_ractor_stdin", "rb_ractor_stdout", "rb_ractor_stderr"};
+    return F && Names.contains(F->getName());
+  }
+
+  std::optional<CallBase *> freshSource(Value *V,
+                                        SmallPtrSetImpl<Value *> &Visited,
+                                        unsigned Depth) {
+    if (Depth > 4 || !Visited.insert(V).second || isa<Constant>(V))
+      return std::nullopt;
+    if (auto *A = dyn_cast<Argument>(V)) {
+      for (Use &U : A->getParent()->uses()) {
+        auto *CB = dyn_cast<CallBase>(U.getUser());
+        if (!CB || !CB->isCallee(&U) || CB->arg_size() <= A->getArgNo())
+          continue;
+        Value *Passed = CB->getArgOperand(A->getArgNo());
+        if (freshSource(Passed, Visited, Depth + 1) &&
+            !isKeptAcrossCall(Passed, CB))
+          return CB;
+      }
+      return std::nullopt;
+    }
+    if (auto *CB = dyn_cast<CallBase>(V)) {
+      if (returnsFirstArgument(*CB) && CB->arg_size() > 0)
+        return freshSource(CB->getArgOperand(0), Visited, Depth);
+      Function *F = CB->getCalledFunction();
+      if (returnsExistingObject(F))
+        return std::nullopt;
+      // A function defined here returning one of its arguments
+      if (F && !F->isDeclaration())
+        if (auto Src = returnedSource(*F); Src && !Src->ThroughPointer &&
+                                           CB->arg_size() > Src->ArgNo)
+          return freshSource(CB->getArgOperand(Src->ArgNo), Visited, Depth);
+      return nullptr;
+    }
+    SmallVector<Value *, 4> Sources;
+    if (auto *PN = dyn_cast<PHINode>(V))
+      Sources.append(PN->incoming_values().begin(), PN->incoming_values().end());
+    else if (auto *SI = dyn_cast<SelectInst>(V))
+      Sources.append({SI->getTrueValue(), SI->getFalseValue()});
+    else if (auto *CI = dyn_cast<CastInst>(V))
+      Sources.push_back(CI->getOperand(0));
+    else if (auto *LI = dyn_cast<LoadInst>(V)) {
+      // From a variable on the stack: what is stored there. From other memory:
+      // an object referred to from there.
+      auto *Slot = dyn_cast<AllocaInst>(LI->getPointerOperand());
+      if (!Slot)
+        return std::nullopt;
+      for (StoreInst *St : storesTo(Slot))
+        Sources.push_back(St->getValueOperand());
+    }
+    for (Value *Src : Sources)
+      if (auto R = freshSource(Src, Visited, Depth))
+        return R;
+    return std::nullopt;
   }
 
   bool isKeptAcrossCall(Value *Arg, CallBase *CB) {
@@ -1826,7 +1918,7 @@ void printLocation(raw_ostream &OS, const Instruction &I) {
 // Unconfirmed when the confirmation on one path (PathConfirmation) gave up:
 // such a report is more likely a false one.
 void report(Function &F, Value *V, CallBase &C, Instruction &Use,
-            bool Unconfirmed) {
+            bool Unconfirmed, CallBase *PassedBy = nullptr) {
   raw_ostream &OS = outs();
   OS << "gc-guard-check: " << F.getName() << ": pointer derived from ";
   V->printAsOperand(OS, false);
@@ -1842,6 +1934,12 @@ void report(Function &F, Value *V, CallBase &C, Instruction &Use,
   OS << " without keeping it alive ";
   if (Unconfirmed)
     OS << "[unconfirmed] ";
+  // In the fresh-only mode, the caller passing a new object as v
+  if (PassedBy) {
+    OS << "[passed by " << PassedBy->getFunction()->getName() << " at ";
+    printLocation(OS, *PassedBy);
+    OS << "] ";
+  }
   OS << "[origin=" << originName(originOf(V)) << "]\n";
 }
 
@@ -2245,7 +2343,15 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
         if (Res == PathConfirmation::Result::NotFound)
           continue;
         bool Confirmed = Res == PathConfirmation::Result::Confirmed;
-        report(F, V, *C, Confirmed ? *PathUse : **Use, !Confirmed);
+        CallBase *PassedBy = nullptr;
+        if (FreshOnly) {
+          auto Fresh = CA.freshSource(V);
+          Reported.insert(V);
+          if (!Fresh)
+            break;
+          PassedBy = *Fresh;
+        }
+        report(F, V, *C, Confirmed ? *PathUse : **Use, !Confirmed, PassedBy);
         Reported.insert(V);
         break;
       }
