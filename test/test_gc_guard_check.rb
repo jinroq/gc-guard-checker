@@ -250,6 +250,11 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("gmp_calls.c"))
   end
 
+  def test_calls_through_encoding_functions
+    assert_equal(%w[bad_apply_all_case_fold bad_other_struct],
+                 reported_functions("encoding_function_calls.c"))
+  end
+
   def test_gc_effects_of_functions_in_other_linked_files
     reports = analyze_linked(%w[gc_effects_linked.c gc_effects_other.c gc.c gc/default.c])
     assert_equal(%w[bad_gc_c bad_gc_default bad_other_allocate],

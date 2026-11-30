@@ -86,6 +86,11 @@ A call is considered not to trigger GC when it
   `rb_io_check_closed`, ...), system calls that LLVM does not know (`send`,
   `recv`, `setjmp`, ...) and zlib's checksums (`crc32`, `adler32`). See
   `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`,
+- calls a function of an encoding through `rb_encoding`
+  (`enc->precise_mbc_enc_len`, ...; found by the TBAA type of the load of the
+  function pointer), which are C functions in `enc/` that do not call back
+  into Ruby, except `apply_all_case_fold`, which calls the callback it
+  receives,
 - is a function of GMP's integer, rational or low-level layers
   (`__gmpz_*`, `__gmpq_*`, `__gmpn_*`), which allocate with `malloc` as CRuby
   does not set GMP's memory functions, or
@@ -270,7 +275,8 @@ False reports:
   possibly triggering GC unless listed. Being in a system library is not
   enough: OpenSSL calls back into Ruby through callbacks registered earlier
   (`SSL_CTX_set_verify`, ...), and zlib allocates through `xmalloc`.
-- Indirect calls are treated as possibly triggering GC. In CRuby they are
+- Indirect calls, other than those through the functions of an encoding, are
+  treated as possibly triggering GC. In CRuby they are
   mostly callbacks (`rb_class_foreach_subclass`, the interface of random
   number generators, ...), which may run any code.
 - A function defined in the module is taken to trigger GC when any call in

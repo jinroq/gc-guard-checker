@@ -303,6 +303,30 @@ bool isKnownNonGCFunction(StringRef Name) {
   return Names.contains(Name);
 }
 
+// Whether CB calls a function of an encoding (rb_encoding, which is
+// OnigEncodingTypeST), found by the TBAA tag of the load of the function
+// pointer. They are C functions in enc/ that do not call back into Ruby,
+// except apply_all_case_fold, which calls the callback it receives.
+bool isEncodingFunctionCall(const CallBase &CB) {
+  auto *L = dyn_cast<LoadInst>(CB.getCalledOperand()->stripPointerCasts());
+  if (!L || tbaaBaseTypeName(*L) != "OnigEncodingTypeST")
+    return false;
+  // The tag is {base type, access type, offset}, and the base type node is
+  // {name, (field type, field offset)...}
+  MDNode *Tag = L->getMetadata(LLVMContext::MD_tbaa);
+  auto *Base = cast<MDNode>(Tag->getOperand(0));
+  // apply_all_case_fold is the 10th field
+  constexpr unsigned ApplyAllCaseFoldIndex = 9;
+  unsigned FieldOffsetOperand = 2 + 2 * ApplyAllCaseFoldIndex;
+  if (Base->getNumOperands() <= FieldOffsetOperand)
+    return false;
+  auto *Offset = mdconst::dyn_extract<ConstantInt>(Tag->getOperand(2));
+  auto *ApplyAllCaseFoldOffset =
+      mdconst::dyn_extract<ConstantInt>(Base->getOperand(FieldOffsetOperand));
+  return Offset && ApplyAllCaseFoldOffset &&
+         Offset->getZExtValue() != ApplyAllCaseFoldOffset->getZExtValue();
+}
+
 // The functions of GMP's integer, rational and low-level layers (mpz_*, mpq_*
 // and mpn_*, which gmp.h names __gmpz_* and so on). GMP allocates with the
 // functions set by mp_set_memory_functions, which CRuby does not set, so they
@@ -418,7 +442,7 @@ private:
       return false;
     const Function *Callee = CB.getCalledFunction();
     if (!Callee)
-      return true;
+      return !isEncodingFunctionCall(CB);
     if (isKnownNonGCFunction(Callee->getName()) ||
         isGMPFunction(Callee->getName()))
       return false;
