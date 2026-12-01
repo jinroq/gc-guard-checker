@@ -378,9 +378,14 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   # A value returned by a function reading it through argv of a method is
-  # kept by the VM, unless the definition is weak and may be replaced
+  # kept by the VM, unless the definition is weak and may be replaced. A
+  # function returning different elements of argv by the path is the same.
+  # Given a local array instead, any of the elements may be returned.
   def test_value_returned_through_argv_by_weak_function
-    assert_equal(["bad_value_from_weak_first"], reported_functions("weak_returned_value.ll"))
+    expected = ["bad_value_from_first_or_second_of_local_array",
+                "bad_value_from_first_or_third_argument", "bad_value_from_weak_first"]
+    assert_equal(expected, reported_functions("weak_returned_value.ll"))
+    assert_equal(expected, reported_functions("weak_returned_value.ll", "-gc-guard-check-fresh-only"))
   end
 
   def test_argument_kept_alive_by_callers

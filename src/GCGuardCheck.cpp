@@ -2031,9 +2031,9 @@ private:
     // Through the pointer, the offset read at, when constant
     std::optional<int64_t> Offset;
 
-    bool operator==(const ReturnedSource &O) const {
-      return ArgNo == O.ArgNo && ThroughPointer == O.ThroughPointer &&
-             Offset == O.Offset;
+    // The same argument, returned itself or read through, at whatever offset
+    bool sameSourceAs(const ReturnedSource &O) const {
+      return ArgNo == O.ArgNo && ThroughPointer == O.ThroughPointer;
     }
   };
 
@@ -2063,8 +2063,12 @@ private:
         if (auto *Base = dyn_cast<Argument>(P); Base && Base->onlyReadsMemory())
           S = ReturnedSource{Base->getArgNo(), true, Offset};
       }
-      if (!S || (Result && !(*S == *Result)))
+      if (!S || (Result && !Result->sameSourceAs(*S)))
         return Returned[&F] = std::nullopt;
+      // Read through the same argument at offsets differing by the path:
+      // the offset is not known
+      if (Result && S->Offset != Result->Offset)
+        S->Offset = std::nullopt;
       Result = S;
     }
     return Returned[&F] = Result;
