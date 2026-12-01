@@ -26,6 +26,8 @@ PLUGIN=${PLUGIN:-$ROOT/build/GCGuardCheck.so}
 
 set --
 for ll in "$OUT"/*.ll; do
+    # Without a match, the pattern itself is left
+    [ -e "$ll" ] || continue
     case $(basename "$ll") in
         ext_*) ;;
         *) set -- "$@" "$ll" ;;
