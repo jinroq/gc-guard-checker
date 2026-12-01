@@ -127,6 +127,31 @@ entry:
   ret i64 %r
 }
 
+; Returns its argument (as the returned attribute says), reading nothing
+declare ptr @same_pointer(ptr returned readnone) nounwind willreturn memory(none)
+
+; Returns argv[1], reading it through what same_pointer returns
+define internal i64 @second_through_returned(i32 %argc, ptr readonly captures(none) %argv) noinline {
+entry:
+  %q = call ptr @same_pointer(ptr %argv)
+  %p1 = getelementptr i8, ptr %q, i64 8
+  %v1 = load i64, ptr %p1
+  ret i64 %v1
+}
+
+; Not reported: the value is argv[1] of the method
+define internal i64 @ok_value_from_second_through_returned(i32 %argc, ptr %argv, i64 %self) {
+entry:
+  %v = call i64 @second_through_returned(i32 %argc, ptr %argv)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  %r = zext i8 %ch to i64
+  ret i64 %r
+}
+
 declare i64 @rb_str_new_cstr(ptr)
 
 define void @Init_weak_returned_value(i64 %c) {
@@ -136,5 +161,6 @@ entry:
   call void @rb_define_method(i64 %c, ptr @.str, ptr @ok_value_from_first_or_second, i32 -1)
   call void @rb_define_method(i64 %c, ptr @.str, ptr @bad_value_from_first_or_second_of_local_array, i32 -1)
   call void @rb_define_method(i64 %c, ptr @.str, ptr @bad_value_from_first_or_third_argument, i32 -1)
+  call void @rb_define_method(i64 %c, ptr @.str, ptr @ok_value_from_second_through_returned, i32 -1)
   ret void
 }

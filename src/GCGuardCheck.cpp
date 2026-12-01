@@ -2086,14 +2086,22 @@ private:
       else if (auto *LI = dyn_cast_or_null<LoadInst>(RV)) {
         const DataLayout &DL = LI->getDataLayout();
         Value *P = LI->getPointerOperand();
+        // The argument read through, at a constant offset (through GEPs and
+        // calls returning their argument), or else at an unknown offset
+        // (through GEPs only)
         APInt Delta(DL.getIndexTypeSizeInBits(P->getType()), 0);
         std::optional<int64_t> Offset;
-        if (isa<Argument>(P->stripAndAccumulateConstantOffsets(DL, Delta, true)))
+        Value *Base = P->stripAndAccumulateConstantOffsets(DL, Delta, true);
+        if (isa<Argument>(Base)) {
           Offset = Delta.getSExtValue();
-        while (auto *GEP = dyn_cast<GEPOperator>(P))
-          P = GEP->getPointerOperand();
-        if (auto *Base = dyn_cast<Argument>(P); Base && Base->onlyReadsMemory())
-          S = ReturnedSource{Base->getArgNo(), true, Offset};
+        }
+        else {
+          Base = P;
+          while (auto *GEP = dyn_cast<GEPOperator>(Base))
+            Base = GEP->getPointerOperand();
+        }
+        if (auto *A = dyn_cast<Argument>(Base); A && A->onlyReadsMemory())
+          S = ReturnedSource{A->getArgNo(), true, Offset};
       }
       if (!S || (Result && !Result->sameSourceAs(*S)))
         return Returned[&F] = std::nullopt;
