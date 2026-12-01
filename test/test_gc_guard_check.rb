@@ -10,13 +10,15 @@ require "fileutils"
 class TestGCGuardCheck < Test::Unit::TestCase
   ROOT = File.expand_path("..", __dir__)
   FIXTURES = File.join(__dir__, "fixtures")
-  LLVM_BIN = ENV.fetch("LLVM_BIN", "/usr/lib/llvm-21/bin")
-  RUBY_SRC = ENV.fetch("RUBY_SRC", File.expand_path("~/dev/ruby/ruby"))
-  RUBY_BUILD = ENV.fetch("RUBY_BUILD", File.join(RUBY_SRC, "build"))
-  PLUGIN = ENV.fetch("GC_GUARD_CHECK_PLUGIN", File.join(ROOT, "build", "GCGuardCheck.so"))
+  # Paths from the environment are made absolute, as some tests run commands
+  # in another directory
+  LLVM_BIN = File.expand_path(ENV.fetch("LLVM_BIN", "/usr/lib/llvm-21/bin"))
+  RUBY_SRC = File.expand_path(ENV.fetch("RUBY_SRC", "~/dev/ruby/ruby"))
+  RUBY_BUILD = File.expand_path(ENV.fetch("RUBY_BUILD", File.join(RUBY_SRC, "build")))
+  PLUGIN = File.expand_path(ENV.fetch("GC_GUARD_CHECK_PLUGIN", File.join(ROOT, "build", "GCGuardCheck.so")))
   # A library preloaded into opt only, as the runtime of AddressSanitizer for
-  # a plugin built with it
-  PRELOAD = ENV["GC_GUARD_CHECK_PRELOAD"]
+  # a plugin built with it (none when empty)
+  PRELOAD = ENV["GC_GUARD_CHECK_PRELOAD"]&.then { |path| File.expand_path(path) unless path.empty? }
 
   # Format of a report: "gc-guard-check: <function>: ..."
   REPORT_RE = /\Agc-guard-check: (\S+):/
