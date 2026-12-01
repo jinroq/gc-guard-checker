@@ -2003,7 +2003,7 @@ private:
   // points into argv of a method on the VM stack
   bool isReturnedFromKept(CallBase &CB, unsigned Depth) {
     Function *F = CB.getCalledFunction();
-    if (!F || F->isDeclaration() || Depth >= 4)
+    if (!F || !hasKnownBody(*F) || Depth >= 4)
       return false;
     auto Src = returnedSource(*F);
     if (!Src || CB.arg_size() <= Src->ArgNo)

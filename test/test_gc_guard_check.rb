@@ -349,11 +349,18 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_equal(["bad_phi_with_constant_incoming"], reported_functions("phi_with_constant.c"))
   end
 
+  # A value returned by a function reading it through argv of a method is
+  # kept by the VM, unless the definition is weak and may be replaced
+  def test_value_returned_through_argv_by_weak_function
+    assert_equal(["bad_value_from_weak_first"], reported_functions("weak_returned_value.ll"))
+  end
+
   def test_argument_kept_alive_by_callers
     assert_equal(["bad_callback", "bad_callee_of_mixed_callers", "bad_callee_of_temporary",
                   "bad_external_callee", "bad_method_args_array",
                   "bad_method_argv_as_output_of_rb_scan_args", "bad_method_argv_passed_to_writer",
                   "bad_method_argv_stored", "bad_method_called_with_temporary",
+                  "bad_method_value_returned_from_weak",
                   "bad_method_with_unknown_argc", "bad_method_writing_argv",
                   "bad_second_argument_not_kept", "bad_value_returned_from_new_array",
                   "bad_variadic_method_called_directly"],

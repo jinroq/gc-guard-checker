@@ -325,6 +325,25 @@ bad_value_returned_from_new_array(void)
     return INT2FIX(p[0]);
 }
 
+/* The same as first_argument with a weak definition, which another one may
+ * replace at link time */
+__attribute__((weak, noinline)) VALUE
+weak_first_argument(int argc, const VALUE *argv)
+{
+    return argv[0];
+}
+
+/* The value returned by weak_first_argument may not be argv[0], as the body
+ * run may be another. Reported. */
+static VALUE
+bad_method_value_returned_from_weak(int argc, VALUE *argv, VALUE self)
+{
+    VALUE str = weak_first_argument(argc, argv);
+    const char *p = RSTRING_PTR(str);
+    rb_ary_new();
+    return INT2FIX(p[0]);
+}
+
 void
 define_with_argc(VALUE c, int argc)
 {
@@ -348,4 +367,5 @@ Init_argument_kept_by_callers(void)
     rb_define_method(c, "m", ok_method_argv_passed_to_rb_scan_args, -1);
     rb_define_method(c, "n", bad_method_argv_as_output_of_rb_scan_args, -1);
     rb_define_method(c, "o", ok_method_value_returned_from_argv, -1);
+    rb_define_method(c, "p", bad_method_value_returned_from_weak, -1);
 }
