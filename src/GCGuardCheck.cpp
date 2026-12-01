@@ -918,7 +918,7 @@ std::optional<unsigned> argvPosition(const Function *F) {
 }
 
 // RB_GC_GUARD without asm calls these with the address of the slot, which
-// they do not store through
+// they do not store through, and they return it
 bool isGuardFunction(const Function *F) {
   return F && (F->getName() == "rb_gc_guarded_ptr_val" ||
                F->getName() == "rb_gc_guarded_ptr");
@@ -1235,10 +1235,13 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
         else if (isa<MemSetInst>(Usr) && A.Level > 0)
           continue;
         else if (auto *CB = dyn_cast<CallBase>(Usr)) {
-          // A call returning the address it receives
+          // A call returning the address it receives, as the functions of
+          // RB_GC_GUARD without asm (RB_GC_GUARD(v) = other stores through it)
           if (CB->getReturnedArgOperand() == A.V ||
-              (returnsFirstArgument(*CB) && CB->arg_size() > 0 &&
-               CB->getArgOperand(0) == A.V && CB->getType()->isPointerTy()))
+              ((returnsFirstArgument(*CB) ||
+                isGuardFunction(CB->getCalledFunction())) &&
+               CB->arg_size() > 0 && CB->getArgOperand(0) == A.V &&
+               CB->getType()->isPointerTy()))
             Push({CB, A.Level, A.Off, A.Only, A.HOff, A.Root});
           if (A.Level == 0 && !Overlaps(A.Off, std::nullopt))
             continue;

@@ -309,7 +309,8 @@ False reports:
   function of CRuby taking `const VALUE *argv`, or `rb_gc_guarded_ptr_val` of
   `RB_GC_GUARD` without asm), which counts only for the address of the slot
   itself, not of a variable holding it. The address is
-  followed through GEPs, phis, selects, casts, freezes, calls returning it,
+  followed through GEPs, phis, selects, casts, freezes, calls returning it
+  (`rb_gc_guarded_ptr_val`, through which `RB_GC_GUARD(v) = other` stores),
   integers (`(VALUE)&v` as the data of a callback, also through up to 8
   operations on it, with the offset unknown after them) and allocas holding it (pointer
   variables, fields of a struct passed to a callback, read back from the

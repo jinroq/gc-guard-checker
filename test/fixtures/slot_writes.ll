@@ -379,6 +379,7 @@ exit:
 
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare ptr @rb_gc_guarded_ptr_val(ptr, i64)
+declare ptr @rb_gc_guarded_ptr(ptr)
 @g_buf = global [2 x ptr] zeroinitializer
 
 ; The address of the slot is converted to an integer and back, and a store
@@ -552,6 +553,60 @@ entry:
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f
   %g = call ptr @rb_gc_guarded_ptr_val(ptr %s, i64 %v)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; RB_GC_GUARD(v) = other without asm: rb_gc_guarded_ptr_val returns the
+; address of the slot, and other is stored through it over v before the GC
+; call. Reported.
+define i8 @bad_stored_through_guarded_ptr_val() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %g = call ptr @rb_gc_guarded_ptr_val(ptr %s, i64 %v)
+  store volatile i64 8, ptr %g
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same through rb_gc_guarded_ptr (RB_GC_GUARD of MSVC). Reported.
+define i8 @bad_stored_through_guarded_ptr() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %g = call ptr @rb_gc_guarded_ptr(ptr %s)
+  store volatile i64 8, ptr %g
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; v itself is stored again through the returned address, as
+; RB_GC_GUARD(v) = v. Not reported.
+define i8 @ok_value_stored_through_guarded_ptr_val() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %g = call ptr @rb_gc_guarded_ptr_val(ptr %s, i64 %v)
+  store volatile i64 %v, ptr %g
   %a2 = call i64 @rb_ary_new()
   %ch = load i8, ptr %ptr
   ret i8 %ch
