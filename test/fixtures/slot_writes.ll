@@ -694,3 +694,79 @@ entry:
   %ch = load i8, ptr %ptr
   ret i8 %ch
 }
+
+; The address of the slot or of the word after it, merged by a phi, goes
+; through ptrtoint and freeze back to a pointer, through which 0 is stored.
+; On the path with the slot itself, v is overwritten. Reported, whichever
+; offset reaches the integer first.
+define i8 @bad_merged_offsets_through_frozen_integer(i1 %c) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %s8 = getelementptr i8, ptr %s, i64 8
+  br i1 %c, label %then, label %join
+then:
+  br label %join
+join:
+  %p = phi ptr [ %s8, %entry ], [ %s, %then ]
+  %i = ptrtoint ptr %p to i64
+  %fz = freeze i64 %i
+  %q = inttoptr i64 %fz to ptr
+  store i64 0, ptr %q
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same with the address of the slot itself reaching the phi later than
+; the other, through a longer chain of GEPs
+define i8 @bad_merged_offsets_through_frozen_integer_2(i1 %c) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %s8 = getelementptr i8, ptr %s, i64 8
+  %s0a = getelementptr i8, ptr %s, i64 0
+  %s0 = getelementptr i8, ptr %s0a, i64 0
+  br i1 %c, label %then, label %join
+then:
+  br label %join
+join:
+  %p = phi ptr [ %s8, %entry ], [ %s0, %then ]
+  %i = ptrtoint ptr %p to i64
+  %fz = freeze i64 %i
+  %q = inttoptr i64 %fz to ptr
+  store i64 0, ptr %q
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; Only the word after the slot is stored to that way. Not reported (boundary).
+define i8 @ok_offset_through_frozen_integer() {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %s8 = getelementptr i8, ptr %s, i64 8
+  %i = ptrtoint ptr %s8 to i64
+  %fz = freeze i64 %i
+  %q = inttoptr i64 %fz to ptr
+  store i64 0, ptr %q
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}

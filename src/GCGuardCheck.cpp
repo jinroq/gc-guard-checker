@@ -989,6 +989,28 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   SlotUses Uses;
   SmallVector<Addr, 16> Worklist;
   DenseMap<std::pair<Value *, unsigned>, Addr> Seen;
+  // Weakens S, the information found before on a value, by A found now:
+  // what differs becomes unknown. Returns whether S changed.
+  auto Merge = [](Addr &S, const Addr &A) {
+    bool Changed = false;
+    if (S.Off && S.Off != A.Off) {
+      S.Off.reset();
+      Changed = true;
+    }
+    if (S.Only && !A.Only) {
+      S.Only = false;
+      Changed = true;
+    }
+    if (S.HOff && S.HOff != A.HOff) {
+      S.HOff.reset();
+      Changed = true;
+    }
+    if (S.Root && S.Root != A.Root) {
+      S.Root = nullptr;
+      Changed = true;
+    }
+    return Changed;
+  };
   auto Push = [&](Addr A) {
     if (A.Level > MaxHolderLevel) {
       // A holder too deep is left out, which matters only if it is used
@@ -1008,27 +1030,9 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
       Uses.Addresses.insert(I);
     auto [It, New] = Seen.try_emplace({A.V, A.Level}, A);
     if (!New) {
-      Addr &S = It->second;
-      bool Changed = false;
-      if (S.Off && S.Off != A.Off) {
-        S.Off.reset();
-        Changed = true;
-      }
-      if (S.Only && !A.Only) {
-        S.Only = false;
-        Changed = true;
-      }
-      if (S.HOff && S.HOff != A.HOff) {
-        S.HOff.reset();
-        Changed = true;
-      }
-      if (S.Root && S.Root != A.Root) {
-        S.Root = nullptr;
-        Changed = true;
-      }
-      if (!Changed)
+      if (!Merge(It->second, A))
         return;
-      A = S;
+      A = It->second;
     }
     Worklist.push_back(A);
   };
@@ -1112,8 +1116,11 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   // Computed on (tagged, or with an offset, also around a loop), it is
   // followed the same way with the offset unknown, up to MaxIntegerDepth
   // operations. Compared or returned, it stores nothing. Any other use is not
-  // followed, and the slot is not taken to hold anything.
-  SmallPtrSet<Value *, 16> IntegersSeen;
+  // followed, and the slot is not taken to hold anything. An integer reached
+  // again is followed again only if what is known of it is weakened, so that
+  // the addresses it is converted back to do not keep an offset of the first
+  // path (a phi of the slot and the slot + 8).
+  DenseMap<std::pair<Value *, unsigned>, Addr> IntegersSeen;
   std::function<void(Value *, const Addr &, unsigned)> FollowInteger =
       [&](Value *Int, const Addr &A, unsigned Depth) {
         for (Use &IU : Int->uses()) {
@@ -1130,19 +1137,21 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
             continue;
           else if (isa<BinaryOperator, CastInst, PHINode, SelectInst,
                        FreezeInst>(IUsr)) {
-            if (!IntegersSeen.insert(IUsr).second)
-              continue;
             if (Depth >= MaxIntegerDepth) {
               Uses.Incomplete = true;
               continue;
             }
             // A freeze or a cast keeps the value
             bool Same = isa<FreezeInst, BitCastInst>(IUsr);
-            FollowInteger(IUsr,
-                          {IUsr, A.Level, Same ? A.Off : std::nullopt, false,
-                           Same ? A.HOff : std::nullopt,
-                           Same ? A.Root : nullptr},
-                          Same ? Depth : Depth + 1);
+            Addr R{IUsr, A.Level, Same ? A.Off : std::nullopt, false,
+                   Same ? A.HOff : std::nullopt, Same ? A.Root : nullptr};
+            auto [It, New] = IntegersSeen.try_emplace({IUsr, A.Level}, R);
+            if (!New) {
+              if (!Merge(It->second, R))
+                continue;
+              R = It->second;
+            }
+            FollowInteger(IUsr, R, Same ? Depth : Depth + 1);
           }
           else
             Uses.Incomplete = true;
