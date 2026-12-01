@@ -100,10 +100,13 @@ A call is considered not to trigger GC when it
   return does not count, as the caller does not go on there, except in a
   function that calls `setjmp` (`EC_PUSH_TAG` uses `__builtin_setjmp`), where
   a raise may come back. The GC itself frees objects without calling anything
-  known to trigger GC, so the functions in `gc.c` and in the `gc` directory,
-  and the entry points of the GC implementation (`rb_gc_impl_new_obj`, ...),
-  are taken to trigger GC whatever their bodies. Telling the files apart
-  needs debug info (`-g`).
+  known to trigger GC, so the functions in `gc.c` and in the `gc` directory
+  next to it, and the entry points of the GC implementation
+  (`rb_gc_impl_new_obj`, ...), are taken to trigger GC whatever their bodies.
+  Telling the files apart needs debug info (`-g`), and `gc.c` compiled into
+  the module, from whose directory the `gc` directory is found (a directory
+  named `gc` further up the paths does not count). A GC built separately
+  (modular GC) is called through function pointers, which count anyway.
 
 A `VALUE` that is only accessed as a non-Ruby struct (by its TBAA type) is
 skipped, since callbacks for `rb_rescue` and friends often receive a C pointer

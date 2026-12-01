@@ -376,20 +376,50 @@ bool isGCEntryFunction(StringRef Name) {
   return Names.contains(Name);
 }
 
-// Whether F is defined in a file of the GC: gc.c, or a file in a directory
-// named gc (the default GC in gc/default/default.c is included into gc.c).
-// The GC frees and moves objects without calling anything known to trigger
-// GC, and its entry points may be inlined into their callers, so its bodies
-// cannot tell whether they run GC.
-bool isInGCFiles(const Function &F) {
+// The absolute path of a file in debug info, without . and ..
+std::string fullPath(const DIFile &File) {
+  SmallString<256> Path(File.getDirectory());
+  sys::path::append(Path, File.getFilename());
+  if (sys::path::is_absolute(File.getFilename()))
+    Path = File.getFilename();
+  sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
+  return std::string(Path);
+}
+
+// The directories of the files compiled as gc.c in M: the roots of the
+// sources of Ruby, where the GC is gc.c and the files under gc/
+SmallVector<std::string, 1> gcSourceRoots(const Module &M) {
+  SmallVector<std::string, 1> Roots;
+  for (const DICompileUnit *CU : M.debug_compile_units()) {
+    std::string Path = fullPath(*CU->getFile());
+    if (sys::path::filename(Path) != "gc.c")
+      continue;
+    std::string Root(sys::path::parent_path(Path));
+    if (!is_contained(Roots, Root))
+      Roots.push_back(Root);
+  }
+  return Roots;
+}
+
+// Whether F is defined in a file of the GC: gc.c, or a file under gc/ next to
+// it (the default GC in gc/default/default.c is included into gc.c), found
+// from the root of the sources, so that a directory named gc further up does
+// not count. The GC frees and moves objects without calling anything known to
+// trigger GC, and its entry points may be inlined into their callers, so its
+// bodies cannot tell whether they run GC. A GC built separately (modular GC)
+// is called through function pointers, which are taken to trigger GC anyway.
+bool isInGCFiles(const Function &F, ArrayRef<std::string> Roots) {
   const DISubprogram *SP = F.getSubprogram();
-  if (!SP)
+  if (!SP || !SP->getFile())
     return false;
-  StringRef File = SP->getFilename();
-  if (sys::path::filename(File) == "gc.c")
-    return true;
-  return any_of(make_range(sys::path::begin(File), sys::path::end(File)),
-                [](StringRef C) { return C == "gc"; });
+  std::string Path = fullPath(*SP->getFile());
+  return any_of(Roots, [&](const std::string &Root) {
+    SmallString<256> GCFile(Root), GCDir(Root);
+    sys::path::append(GCFile, "gc.c");
+    sys::path::append(GCDir, "gc");
+    GCDir += sys::path::get_separator();
+    return Path == GCFile || StringRef(Path).starts_with(GCDir);
+  });
 }
 
 // Whether F has a body that is the one run: not a declaration, and not a weak
@@ -424,7 +454,8 @@ bool callsReturnsTwice(const Function &F) {
 // setjmp, where a raise may come back.
 class GCEffects {
 public:
-  GCEffects(Module &M, FunctionAnalysisManager &FAM) : FAM(FAM) {
+  GCEffects(Module &M, FunctionAnalysisManager &FAM)
+      : FAM(FAM), GCSourceRoots(gcSourceRoots(M)) {
     for (Function &F : M)
       if (hasKnownBody(F) && callsReturnsTwice(F))
         CatchesRaise.insert(&F);
@@ -451,7 +482,8 @@ private:
     if (isKnownNonGCFunction(Callee->getName()) ||
         isGMPFunction(Callee->getName()))
       return false;
-    if (isGCEntryFunction(Callee->getName()) || isInGCFiles(*Callee))
+    if (isGCEntryFunction(Callee->getName()) ||
+        isInGCFiles(*Callee, GCSourceRoots))
       return true;
     if (hasKnownBody(*Callee))
       return (AtAll ? MayGCAtAll : MayGCOnReturn).contains(Callee);
@@ -501,6 +533,7 @@ private:
   }
 
   FunctionAnalysisManager &FAM;
+  SmallVector<std::string, 1> GCSourceRoots;
   DenseSet<const Function *> CatchesRaise;
   DenseSet<const Function *> MayGCAtAll;
   DenseSet<const Function *> MayGCOnReturn;

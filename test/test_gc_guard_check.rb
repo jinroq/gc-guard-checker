@@ -3,6 +3,7 @@
 require "test/unit"
 require "open3"
 require "tmpdir"
+require "fileutils"
 
 # Compiles the C files in fixtures to LLVM IR with clang -O2, runs the
 # gc-guard-check pass on them and checks the reported functions.
@@ -283,6 +284,34 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
   end
 
+  # Only gc.c and the files under gc/ next to it are the GC's, not every file
+  # with a directory named gc somewhere up its path
+  def test_gc_files_under_directory_named_gc
+    files = %w[gc_effects_linked.c gc_effects_other.c gc.c gc/default.c]
+    Dir.mktmpdir do |dir|
+      src = File.join(dir, "gc", "src")
+      files.each do |f|
+        FileUtils.mkdir_p(File.dirname(File.join(src, f)))
+        FileUtils.cp(File.join(FIXTURES, f), File.join(src, f))
+      end
+      FileUtils.cp(File.join(FIXTURES, "gc_effects.c"), src)
+      reports = analyze_linked(files, src: src)
+      assert_equal(%w[bad_gc_c bad_gc_default bad_other_allocate],
+                   reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
+      reports = analyze_linked(%w[gc_effects.c], src: src)
+      assert_equal(reported_functions("gc_effects.c"),
+                   reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
+    end
+  end
+
+  # A file under gc/ without gc.c next to it in the module is not the GC's:
+  # the roots of the sources are found from gc.c
+  def test_gc_files_need_gc_c_in_module
+    reports = analyze_linked(%w[gc_effects_linked.c gc_effects_other.c gc/default.c])
+    assert_equal(%w[bad_gc_c bad_other_allocate],
+                 reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
+  end
+
   def test_path_confirmation_edges
     assert_equal(["bad_kept_over_tracking_limit", "bad_slot_lifetime_ended", "bad_value_defined_by_phi"],
                  reported_functions("path_confirmation_edges.c"))
@@ -351,14 +380,14 @@ class TestGCGuardCheck < Test::Unit::TestCase
     end
   end
 
-  # Compiles the fixtures and links them into one module, as for a whole
-  # program, before running the pass
-  def analyze_linked(fixtures, *pass_args)
+  # Compiles the fixtures (in src, FIXTURES by default) and links them into
+  # one module, as for a whole program, before running the pass
+  def analyze_linked(fixtures, *pass_args, src: FIXTURES)
     Dir.mktmpdir do |dir|
       lls = fixtures.map.with_index do |fixture, i|
         ll = File.join(dir, "#{i}.ll")
         run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-Wno-macro-redefined",
-             "-I#{RUBY_SRC}/include", "-I#{arch_include}", File.join(FIXTURES, fixture), "-o", ll)
+             "-I#{RUBY_SRC}/include", "-I#{arch_include}", File.join(src, fixture), "-o", ll)
         ll
       end
       linked = File.join(dir, "linked.ll")
