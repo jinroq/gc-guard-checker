@@ -1152,8 +1152,16 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   // followed, and the slot is not taken to hold anything. An integer reached
   // again is followed again only if what is known of it is weakened, so that
   // the addresses it is converted back to do not keep an offset of the first
-  // path (a phi of the slot and the slot + 8).
-  DenseMap<std::pair<Value *, unsigned>, Addr> IntegersSeen;
+  // path (a phi of the slot and the slot + 8), or if it is reached by fewer
+  // operations. One reached by too many is checked when the walk is done: it
+  // counts only if it was not followed by a shorter path, so that the result
+  // does not depend on the order of the paths.
+  struct IntegerSeen {
+    Addr Info;
+    unsigned Depth;
+  };
+  DenseMap<std::pair<Value *, unsigned>, IntegerSeen> IntegersSeen;
+  SmallVector<std::pair<Value *, unsigned>, 4> TooDeep;
   std::function<void(Value *, const Addr &, unsigned)> FollowInteger =
       [&](Value *Int, const Addr &A, unsigned Depth) {
         for (Use &IU : Int->uses()) {
@@ -1170,21 +1178,28 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
             continue;
           else if (isa<BinaryOperator, CastInst, PHINode, SelectInst,
                        FreezeInst>(IUsr)) {
-            if (Depth >= MaxIntegerDepth) {
-              Uses.Incomplete = true;
-              continue;
-            }
-            // A freeze or a cast keeps the value
+            // A freeze or a cast keeps the value, and is not counted
             bool Same = isa<FreezeInst, BitCastInst>(IUsr);
             Addr R{IUsr, A.Level, Same ? A.Off : std::nullopt, false,
                    Same ? A.HOff : std::nullopt, Same ? A.Root : nullptr};
-            auto [It, New] = IntegersSeen.try_emplace({IUsr, A.Level}, R);
-            if (!New) {
-              if (!Merge(It->second, R))
-                continue;
-              R = It->second;
+            unsigned NewDepth = Same ? Depth : Depth + 1;
+            std::pair<Value *, unsigned> Key{IUsr, A.Level};
+            if (NewDepth > MaxIntegerDepth) {
+              TooDeep.push_back(Key);
+              continue;
             }
-            FollowInteger(IUsr, R, Same ? Depth : Depth + 1);
+            auto [It, New] = IntegersSeen.try_emplace(Key, IntegerSeen{R, NewDepth});
+            if (!New) {
+              bool Changed = Merge(It->second.Info, R);
+              if (NewDepth < It->second.Depth) {
+                It->second.Depth = NewDepth;
+                Changed = true;
+              }
+              if (!Changed)
+                continue;
+              R = It->second.Info;
+            }
+            FollowInteger(IUsr, R, NewDepth);
           }
           else
             Uses.Incomplete = true;
@@ -1199,6 +1214,7 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
     Seen.clear();
     Worklist.clear();
     IntegersSeen.clear();
+    TooDeep.clear();
     Push({Slot, 0, int64_t(0), true, std::nullopt, nullptr});
     while (!Worklist.empty()) {
       Addr A = Worklist.pop_back_val();
@@ -1287,6 +1303,12 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
           Uses.Incomplete = true;
       }
     }
+    // Only an operation (counted) is reached too deep, and what is known of
+    // it then is as little as of any operation, so it is enough that it was
+    // followed by a shorter path
+    for (const auto &Key : TooDeep)
+      if (!IntegersSeen.count(Key))
+        Uses.Incomplete = true;
   } while (OffsetsChanged);
   return Uses;
 }

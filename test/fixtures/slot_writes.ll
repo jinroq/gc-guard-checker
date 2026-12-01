@@ -825,3 +825,143 @@ entry:
   %ch = load i8, ptr %ptr
   ret i8 %ch
 }
+
+; The address of the slot as an integer reaches a phi both after 8
+; operations and directly, and the phi is only compared. Reached directly,
+; within the limit, it is followed, whatever the order of the paths. Not
+; reported.
+define i8 @ok_integer_reached_by_long_and_short_paths(i1 %c0) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  br i1 %c0, label %long, label %short
+long:
+  %l1 = add i64 %i0, 1
+  %l2 = add i64 %l1, 1
+  %l3 = add i64 %l2, 1
+  %l4 = add i64 %l3, 1
+  %l5 = add i64 %l4, 1
+  %l6 = add i64 %l5, 1
+  %l7 = add i64 %l6, 1
+  %l8 = add i64 %l7, 1
+  br label %join
+short:
+  br label %join
+join:
+  %p = phi i64 [ %l8, %long ], [ %i0, %short ]
+  %c = icmp eq i64 %p, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same with the incoming values of the phi in the other order
+define i8 @ok_integer_reached_by_long_and_short_paths_2(i1 %c0) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  br i1 %c0, label %long, label %short
+long:
+  %l1 = add i64 %i0, 1
+  %l2 = add i64 %l1, 1
+  %l3 = add i64 %l2, 1
+  %l4 = add i64 %l3, 1
+  %l5 = add i64 %l4, 1
+  %l6 = add i64 %l5, 1
+  %l7 = add i64 %l6, 1
+  %l8 = add i64 %l7, 1
+  br label %join
+short:
+  br label %join
+join:
+  %p = phi i64 [ %i0, %short ], [ %l8, %long ]
+  %c = icmp eq i64 %p, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same with 0 stored through the phi converted back, over v. Reported.
+define i8 @bad_integer_reached_by_long_and_short_paths_to_store(i1 %c0) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  br i1 %c0, label %long, label %short
+long:
+  %l1 = add i64 %i0, 1
+  %l2 = add i64 %l1, 1
+  %l3 = add i64 %l2, 1
+  %l4 = add i64 %l3, 1
+  %l5 = add i64 %l4, 1
+  %l6 = add i64 %l5, 1
+  %l7 = add i64 %l6, 1
+  %l8 = add i64 %l7, 1
+  br label %join
+short:
+  br label %join
+join:
+  %p = phi i64 [ %l8, %long ], [ %i0, %short ]
+  %q = inttoptr i64 %p to ptr
+  store i64 0, ptr %q
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The address of the slot as an integer reaches a phi after 4 operations and
+; directly, and 5 more operations follow the phi before it is compared. The
+; block of the longer path is placed after the phi, so that it is followed
+; first, beyond the limit after the phi. Followed again from the phi when
+; reached directly, within the limit. Not reported.
+define i8 @ok_integer_reached_again_by_shorter_path(i1 %c0) {
+entry:
+  %s = alloca [4 x i64]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %v, ptr %s
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %i0 = ptrtoint ptr %s to i64
+  br i1 %c0, label %long, label %short
+short:
+  br label %join
+join:
+  %p = phi i64 [ %l4, %long ], [ %i0, %short ]
+  %m1 = add i64 %p, 1
+  %m2 = add i64 %m1, 1
+  %m3 = add i64 %m2, 1
+  %m4 = add i64 %m3, 1
+  %m5 = add i64 %m4, 1
+  %c = icmp eq i64 %m5, 0
+  call void asm sideeffect "", "r"(i1 %c)
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+long:
+  %l1 = add i64 %i0, 1
+  %l2 = add i64 %l1, 1
+  %l3 = add i64 %l2, 1
+  %l4 = add i64 %l3, 1
+  br label %join
+}

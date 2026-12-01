@@ -210,7 +210,8 @@ class TestGCGuardCheck < Test::Unit::TestCase
                   "bad_integer_arithmetic_9", "bad_holder_copied_to_global",
                   "bad_merged_offsets_through_frozen_integer",
                   "bad_merged_offsets_through_frozen_integer_2",
-                  "bad_stored_through_guarded_ptr_val", "bad_stored_through_guarded_ptr"].sort,
+                  "bad_stored_through_guarded_ptr_val", "bad_stored_through_guarded_ptr",
+                  "bad_integer_reached_by_long_and_short_paths_to_store"].sort,
                  reported_functions("slot_writes.ll"))
     # Found by the checks before the confirmation on one path, which does not
     # take such a slot either, rather than giving up
