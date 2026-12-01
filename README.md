@@ -210,11 +210,17 @@ does not keep it across the call. That caller is named in the report:
 ```
 
 A value loaded from memory is taken as referred to from there, except from a
-local variable, where it is what is stored there: a call writing to the
-variable (`StringValue(s)`, which may convert by `#to_str`) or a store not
-known may put a new object there. A function in the module returning what an
-argument points to returns, through `argv`, an object referred to from there,
-and through the address of a local variable, what the variable holds. Callers in
+local variable. At its start, it is what is stored there: a call writing to
+the variable (`StringValue(s)`, which may convert by `#to_str`), a store of a
+part of it or a store not known may put a new object there, except
+`rb_scan_args` with a format of numbers only, which writes elements of `argv`
+or nil. Elsewhere in it (an element of an array, a field of a struct), whose
+stores are not tracked, it may be a new object; such a value kept by the
+struct on the stack is reported too (`opt->src.enc.name` in
+`ruby_process_options`). A function in the module returning what an argument
+points to returns, through `argv`, an object referred to from there, and
+through the address of a local variable, what the variable holds at that
+offset. Callers in
 other files are seen when the files are linked into one module: after
 `tool/run-cruby.sh`,
 

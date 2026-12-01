@@ -226,3 +226,229 @@ bad_first_of_converted_local(VALUE arg)
     rb_ary_new();
     return p[0];
 }
+
+/* Returns the second VALUE its argument points to */
+static VALUE __attribute__((noinline))
+second(const VALUE *args)
+{
+    return args[1];
+}
+
+/* v is read through a local array at its second element, a new string.
+ * Reported. */
+long
+bad_second_of_local_array(VALUE arg)
+{
+    VALUE v;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        v = second(args);
+    }
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}
+
+/* The same through the address of the second element. Reported. */
+long
+bad_first_of_second_element(VALUE arg)
+{
+    VALUE v;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        v = first(&args[1]);
+    }
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}
+
+/* The same at the first element, the argument. Not reported (boundary: the
+ * new string in the second element is not read). */
+long
+ok_first_of_local_array(VALUE arg)
+{
+    VALUE v;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        v = first(args);
+    }
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}
+
+void escape(VALUE *args);
+
+/* v is loaded from the second element of a local array, a new string.
+ * Reported. */
+long
+bad_load_of_local_array_element(VALUE arg)
+{
+    const char *p;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        escape(args);
+        p = RSTRING_PTR(args[1]);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* The same from the first element, written by a call taking the address of
+ * the array as well. Reported, as the call may write a new object there. */
+long
+bad_load_of_local_array_first(VALUE arg)
+{
+    const char *p;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        escape(args);
+        p = RSTRING_PTR(args[0]);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* s is written by rb_scan_args with a format of numbers only, which writes
+ * elements of argv or nil. Not reported. */
+long
+ok_scan_args_numbers(int argc, VALUE *argv)
+{
+    const char *p;
+    {
+        VALUE s;
+        (rb_scan_args)(argc, argv, "1", &s);
+        p = RSTRING_PTR(s);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* The same with rb_scan_args_kw */
+long
+ok_scan_args_kw_numbers(int argc, VALUE *argv)
+{
+    const char *p;
+    {
+        VALUE s;
+        (rb_scan_args_kw)(RB_SCAN_ARGS_PASS_CALLED_KEYWORDS, argc, argv, "1", &s);
+        p = RSTRING_PTR(s);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* With "*", rb_scan_args writes a new Array of the rest. Reported. */
+long
+bad_scan_args_rest(int argc, VALUE *argv)
+{
+    const char *p;
+    {
+        VALUE rest;
+        (rb_scan_args)(argc, argv, "*", &rest);
+        p = RSTRING_PTR(rest);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* A format not known as a constant. Reported. */
+long
+bad_scan_args_format_unknown(int argc, VALUE *argv, const char *fmt)
+{
+    const char *p;
+    {
+        VALUE s;
+        (rb_scan_args)(argc, argv, fmt, &s);
+        p = RSTRING_PTR(s);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* Returns the VALUE at an index not known as a constant */
+static VALUE __attribute__((noinline))
+nth(const VALUE *args, long i)
+{
+    return args[i];
+}
+
+/* v is read from a local array at an index not known. Reported, as it may
+ * be the new string. */
+long
+bad_nth_of_local_array(VALUE arg, long i)
+{
+    VALUE v;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        v = nth(args, i);
+    }
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}
+
+/* v is in a local variable, part of which is overwritten (as a union), so
+ * what is read is not the value stored. Reported. */
+long
+bad_partly_overwritten_local(VALUE arg)
+{
+    const char *p;
+    {
+        union { VALUE v; unsigned int h[2]; } u;
+        u.v = arg;
+        __asm__("" : : "m"(u));
+        u.h[1] = 0;
+        __asm__("" : : "m"(u));
+        p = RSTRING_PTR(u.v);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* The same with the whole value stored again. Not reported (boundary). */
+long
+ok_wholly_overwritten_local(VALUE arg)
+{
+    const char *p;
+    {
+        union { VALUE v; unsigned int h[2]; } u;
+        u.v = arg;
+        __asm__("" : : "m"(u));
+        u.v = arg;
+        __asm__("" : : "m"(u));
+        p = RSTRING_PTR(u.v);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+/* v is read from a local array at the address of an element not known.
+ * Reported, as it may be the new string. */
+long
+bad_first_of_variable_element(VALUE arg, long i)
+{
+    VALUE v;
+    {
+        VALUE args[2];
+        args[0] = arg;
+        args[1] = rb_str_new_cstr("x");
+        v = first(&args[i]);
+    }
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}

@@ -11,6 +11,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -1864,16 +1865,67 @@ private:
     return F && Names.contains(F->getName());
   }
 
-  // The values a load from Slot may read: the stored ones, or nullptr when a
-  // call (rb_string_value(&s), which may convert by #to_str) or a store not
-  // known may put a new object there
+  // Whether the call writes only objects referred to from elsewhere through
+  // the pointers it receives: rb_scan_args with a format of numbers only,
+  // which writes elements of argv or nil (with "*", ":" or "&", it writes a
+  // new Array, Hash or Proc)
+  static bool writesExistingObjectsOnly(const CallBase &CB) {
+    static const StringMap<unsigned> FormatIndex = {
+        {"rb_scan_args", 2},
+        {"rb_scan_args_kw", 3},
+    };
+    const Function *Callee = CB.getCalledFunction();
+    if (!Callee)
+      return false;
+    auto It = FormatIndex.find(Callee->getName());
+    StringRef Format;
+    return It != FormatIndex.end() && CB.arg_size() > It->second &&
+           getConstantStringInfo(CB.getArgOperand(It->second), Format) &&
+           all_of(Format, [](char C) { return isDigit(C); });
+  }
+
+  // The values a load of the VALUE at the start of Slot may read: the stored
+  // ones, or std::nullopt when a call (rb_string_value(&s), which may convert
+  // by #to_str), a store of part of it, or a store not known may put a new
+  // object there
   std::optional<SmallVector<Value *, 4>> storedValues(AllocaInst *Slot) {
-    if (hasUnknownStores(Slot) || !callsWritingTo(Slot).empty())
+    if (hasUnknownStores(Slot) ||
+        any_of(callsWritingTo(Slot),
+               [](CallBase *CB) { return !writesExistingObjectsOnly(*CB); }))
       return std::nullopt;
     SmallVector<Value *, 4> Values;
-    for (StoreInst *St : storesTo(Slot))
-      Values.push_back(St->getValueOperand());
+    for (auto &[SI, Exact] : collectSlotUses(Slot).Stores) {
+      if (!Exact)
+        return std::nullopt;
+      Values.push_back(SI->getValueOperand());
+    }
     return Values;
+  }
+
+  // Where the VALUE read through Ptr, with Offset more (unknown as
+  // std::nullopt), comes from: in a variable on the stack, at its start,
+  // what is stored there; elsewhere in it (an element of an array, a field
+  // of a struct), possibly a new object, as its stores are not tracked; in
+  // other memory (argv), an object referred to from there
+  std::optional<CallBase *> freshFromMemory(Value *Ptr,
+                                            std::optional<int64_t> Offset,
+                                            const DataLayout &DL,
+                                            DenseMap<Value *, unsigned> &Visited,
+                                            unsigned Depth) {
+    auto *Slot = dyn_cast<AllocaInst>(getUnderlyingObject(Ptr));
+    if (!Slot)
+      return std::nullopt;
+    APInt Delta(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+    if (Ptr->stripAndAccumulateConstantOffsets(DL, Delta, true) != Slot ||
+        !Offset || Delta.getSExtValue() + *Offset != 0)
+      return nullptr;
+    auto Values = storedValues(Slot);
+    if (!Values)
+      return nullptr;
+    for (Value *Stored : *Values)
+      if (auto R = freshSource(Stored, Visited, Depth))
+        return R;
+    return std::nullopt;
   }
 
   // Visited has the least depth each value was followed at, so that a value
@@ -1908,23 +1960,14 @@ private:
       if (returnsExistingObject(F))
         return std::nullopt;
       // A function defined here returning one of its arguments, or what one
-      // points to: in a variable on the stack, what is stored there; in
-      // other memory (argv), an object referred to from there
+      // points to (see freshFromMemory)
       if (F && hasKnownBody(*F))
         if (auto Src = returnedSource(*F); Src && CB->arg_size() > Src->ArgNo) {
           Value *Arg = CB->getArgOperand(Src->ArgNo);
           if (!Src->ThroughPointer)
             return freshSource(Arg, Visited, Depth);
-          auto *Slot = dyn_cast<AllocaInst>(Arg);
-          if (!Slot)
-            return std::nullopt;
-          auto Values = storedValues(Slot);
-          if (!Values)
-            return nullptr;
-          for (Value *Src : *Values)
-            if (auto R = freshSource(Src, Visited, Depth))
-              return R;
-          return std::nullopt;
+          return freshFromMemory(Arg, Src->Offset, CB->getDataLayout(),
+                                 Visited, Depth);
         }
       return nullptr;
     }
@@ -1935,17 +1978,9 @@ private:
       Sources.append({SI->getTrueValue(), SI->getFalseValue()});
     else if (auto *CI = dyn_cast<CastInst>(V))
       Sources.push_back(CI->getOperand(0));
-    else if (auto *LI = dyn_cast<LoadInst>(V)) {
-      // From a variable on the stack: what is stored there. From other memory:
-      // an object referred to from there.
-      auto *Slot = dyn_cast<AllocaInst>(LI->getPointerOperand());
-      if (!Slot)
-        return std::nullopt;
-      auto Values = storedValues(Slot);
-      if (!Values)
-        return nullptr;
-      Sources.append(Values->begin(), Values->end());
-    }
+    else if (auto *LI = dyn_cast<LoadInst>(V))
+      return freshFromMemory(LI->getPointerOperand(), 0, LI->getDataLayout(),
+                             Visited, Depth);
     for (Value *Src : Sources)
       if (auto R = freshSource(Src, Visited, Depth))
         return R;
@@ -1989,6 +2024,13 @@ private:
   struct ReturnedSource {
     unsigned ArgNo;
     bool ThroughPointer;
+    // Through the pointer, the offset read at, when constant
+    std::optional<int64_t> Offset;
+
+    bool operator==(const ReturnedSource &O) const {
+      return ArgNo == O.ArgNo && ThroughPointer == O.ThroughPointer &&
+             Offset == O.Offset;
+    }
   };
 
   std::optional<ReturnedSource> returnedSource(Function &F) {
@@ -2003,17 +2045,21 @@ private:
       Value *RV = RI->getReturnValue();
       std::optional<ReturnedSource> S;
       if (auto *A = dyn_cast_or_null<Argument>(RV)) {
-        S = ReturnedSource{A->getArgNo(), false};
+        S = ReturnedSource{A->getArgNo(), false, std::nullopt};
       }
       else if (auto *LI = dyn_cast_or_null<LoadInst>(RV)) {
+        const DataLayout &DL = LI->getDataLayout();
         Value *P = LI->getPointerOperand();
+        APInt Delta(DL.getIndexTypeSizeInBits(P->getType()), 0);
+        std::optional<int64_t> Offset;
+        if (isa<Argument>(P->stripAndAccumulateConstantOffsets(DL, Delta, true)))
+          Offset = Delta.getSExtValue();
         while (auto *GEP = dyn_cast<GEPOperator>(P))
           P = GEP->getPointerOperand();
-        if (auto *A = dyn_cast<Argument>(P); A && A->onlyReadsMemory())
-          S = ReturnedSource{A->getArgNo(), true};
+        if (auto *Base = dyn_cast<Argument>(P); Base && Base->onlyReadsMemory())
+          S = ReturnedSource{Base->getArgNo(), true, Offset};
       }
-      if (!S || (Result && (S->ArgNo != Result->ArgNo ||
-                            S->ThroughPointer != Result->ThroughPointer)))
+      if (!S || (Result && !(*S == *Result)))
         return Returned[&F] = std::nullopt;
       Result = S;
     }
