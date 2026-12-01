@@ -134,6 +134,20 @@ not. They use these environment variables:
 | `RUBY_BUILD` | `$RUBY_SRC/build` (a configured build directory) |
 | `LLVM_BIN` | `/usr/lib/llvm-21/bin` |
 | `GC_GUARD_CHECK_PLUGIN` | `build/GCGuardCheck.so` |
+| `GC_GUARD_CHECK_PRELOAD` | none (a library preloaded into `opt` only) |
+
+To check the plugin itself for memory errors, build it with AddressSanitizer
+and preload its runtime into `opt`:
+
+```sh
+cmake -S . -B build-asan -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address -shared-libasan"
+cmake --build build-asan
+GC_GUARD_CHECK_PLUGIN=build-asan/GCGuardCheck.so \
+GC_GUARD_CHECK_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so) \
+  ruby test/test_gc_guard_check.rb
+```
 
 ## Running on CRuby
 

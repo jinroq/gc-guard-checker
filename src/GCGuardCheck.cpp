@@ -1761,7 +1761,9 @@ private:
     InProgress[A] = Depth;
     unsigned OuterMinAssumedDepth = MinAssumedDepth;
     MinAssumedDepth = UINT_MAX;
-    const FunctionUses &FU = usesOf(A->getParent());
+    // A copy: the checks of the calls look up the uses of other functions,
+    // which may grow the table and move what a reference would point to
+    const FunctionUses FU = usesOf(A->getParent());
     bool Kept = FU.Known &&
                 (!FU.definedAsMethod() ||
                  FU.isArgumentOnVMStack(A->getArgNo())) &&

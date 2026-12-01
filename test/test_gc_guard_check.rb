@@ -13,6 +13,9 @@ class TestGCGuardCheck < Test::Unit::TestCase
   RUBY_SRC = ENV.fetch("RUBY_SRC", File.expand_path("~/dev/ruby/ruby"))
   RUBY_BUILD = ENV.fetch("RUBY_BUILD", File.join(RUBY_SRC, "build"))
   PLUGIN = ENV.fetch("GC_GUARD_CHECK_PLUGIN", File.join(ROOT, "build", "GCGuardCheck.so"))
+  # A library preloaded into opt only, as the runtime of AddressSanitizer for
+  # a plugin built with it
+  PRELOAD = ENV["GC_GUARD_CHECK_PRELOAD"]
 
   # Format of a report: "gc-guard-check: <function>: ..."
   REPORT_RE = /\Agc-guard-check: (\S+):/
@@ -223,6 +226,12 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("fresh_values.c", "-gc-guard-check-fresh-only"))
   end
 
+  # The callers of a function are checked while the callers of theirs are
+  # looked up and added to the tables of the analysis
+  def test_argument_kept_by_long_chain_of_callers
+    assert_equal(["bad_callee_of_long_chain"], reported_functions("argument_chain.c"))
+  end
+
   def test_fresh_argument_report_names_the_caller
     reports = analyze("fresh_values.c", "-gc-guard-check-fresh-only").lines.grep(REPORT_RE)
     line = reports.find { |l| l.start_with?("gc-guard-check: bad_callee_of_new_value:") }
@@ -346,7 +355,8 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   def run_pass(ll, *pass_args)
-    run!(File.join(LLVM_BIN, "opt"), "-load-pass-plugin=#{PLUGIN}",
+    env = PRELOAD ? { "LD_PRELOAD" => PRELOAD, "ASAN_OPTIONS" => "detect_leaks=0" } : {}
+    run!(env, File.join(LLVM_BIN, "opt"), "-load-pass-plugin=#{PLUGIN}",
          "-passes=gc-guard-check", *pass_args, "-disable-output", ll)
   end
 
@@ -357,7 +367,7 @@ class TestGCGuardCheck < Test::Unit::TestCase
 
   def run!(*cmd)
     out, err, status = Open3.capture3(*cmd)
-    assert_true(status.success?, "command failed: #{cmd.join(' ')}\n#{err}")
+    assert_true(status.success?, "command failed: #{cmd.grep(String).join(' ')}\n#{err}")
     out
   end
 end
