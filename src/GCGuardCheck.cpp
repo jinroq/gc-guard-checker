@@ -1663,7 +1663,7 @@ public:
   // not count. Returns std::nullopt when V is not such a value, and nullptr
   // when it is made in this function.
   std::optional<CallBase *> freshSource(Value *V) {
-    SmallPtrSet<Value *, 16> Visited;
+    DenseMap<Value *, unsigned> Visited;
     return freshSource(V, Visited, 0);
   }
 
@@ -1809,11 +1809,31 @@ private:
     return F && Names.contains(F->getName());
   }
 
-  std::optional<CallBase *> freshSource(Value *V,
-                                        SmallPtrSetImpl<Value *> &Visited,
-                                        unsigned Depth) {
-    if (Depth > 4 || !Visited.insert(V).second || isa<Constant>(V))
+  // The values a load from Slot may read: the stored ones, or nullptr when a
+  // call (rb_string_value(&s), which may convert by #to_str) or a store not
+  // known may put a new object there
+  std::optional<SmallVector<Value *, 4>> storedValues(AllocaInst *Slot) {
+    if (hasUnknownStores(Slot) || !callsWritingTo(Slot).empty())
       return std::nullopt;
+    SmallVector<Value *, 4> Values;
+    for (StoreInst *St : storesTo(Slot))
+      Values.push_back(St->getValueOperand());
+    return Values;
+  }
+
+  // Visited has the least depth each value was followed at, so that a value
+  // reached again by a shorter path, beyond the limit before, is followed
+  // again, and the result does not depend on the order of the paths
+  std::optional<CallBase *> freshSource(Value *V,
+                                        DenseMap<Value *, unsigned> &Visited,
+                                        unsigned Depth) {
+    if (Depth > 4 || isa<Constant>(V))
+      return std::nullopt;
+    if (auto [It, New] = Visited.try_emplace(V, Depth); !New) {
+      if (It->second <= Depth)
+        return std::nullopt;
+      It->second = Depth;
+    }
     if (auto *A = dyn_cast<Argument>(V)) {
       for (Use &U : A->getParent()->uses()) {
         auto *CB = dyn_cast<CallBase>(U.getUser());
@@ -1832,11 +1852,25 @@ private:
       Function *F = CB->getCalledFunction();
       if (returnsExistingObject(F))
         return std::nullopt;
-      // A function defined here returning one of its arguments
-      if (F && !F->isDeclaration())
-        if (auto Src = returnedSource(*F); Src && !Src->ThroughPointer &&
-                                           CB->arg_size() > Src->ArgNo)
-          return freshSource(CB->getArgOperand(Src->ArgNo), Visited, Depth);
+      // A function defined here returning one of its arguments, or what one
+      // points to: in a variable on the stack, what is stored there; in
+      // other memory (argv), an object referred to from there
+      if (F && hasKnownBody(*F))
+        if (auto Src = returnedSource(*F); Src && CB->arg_size() > Src->ArgNo) {
+          Value *Arg = CB->getArgOperand(Src->ArgNo);
+          if (!Src->ThroughPointer)
+            return freshSource(Arg, Visited, Depth);
+          auto *Slot = dyn_cast<AllocaInst>(Arg);
+          if (!Slot)
+            return std::nullopt;
+          auto Values = storedValues(Slot);
+          if (!Values)
+            return nullptr;
+          for (Value *Src : *Values)
+            if (auto R = freshSource(Src, Visited, Depth))
+              return R;
+          return std::nullopt;
+        }
       return nullptr;
     }
     SmallVector<Value *, 4> Sources;
@@ -1852,8 +1886,10 @@ private:
       auto *Slot = dyn_cast<AllocaInst>(LI->getPointerOperand());
       if (!Slot)
         return std::nullopt;
-      for (StoreInst *St : storesTo(Slot))
-        Sources.push_back(St->getValueOperand());
+      auto Values = storedValues(Slot);
+      if (!Values)
+        return nullptr;
+      Sources.append(Values->begin(), Values->end());
     }
     for (Value *Src : Sources)
       if (auto R = freshSource(Src, Visited, Depth))

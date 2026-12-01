@@ -206,7 +206,12 @@ does not keep it across the call. That caller is named in the report:
 ... without keeping it alive [passed by rb_str_downcase at .../string.c:10280] [origin=argument]
 ```
 
-A value loaded from memory is taken as referred to from there. Callers in
+A value loaded from memory is taken as referred to from there, except from a
+local variable, where it is what is stored there: a call writing to the
+variable (`StringValue(s)`, which may convert by `#to_str`) or a store not
+known may put a new object there. A function in the module returning what an
+argument points to returns, through `argv`, an object referred to from there,
+and through the address of a local variable, what the variable holds. Callers in
 other files are seen when the files are linked into one module: after
 `tool/run-cruby.sh`,
 

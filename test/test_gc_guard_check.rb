@@ -229,6 +229,16 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("fresh_values.c", "-gc-guard-check-fresh-only"))
   end
 
+  def test_fresh_sources_through_slots_and_functions
+    all = %w[bad_first_of_converted_local bad_first_of_local_new_value bad_reached_by_two_paths
+             bad_reached_by_two_paths_2 bad_slot_address_to_global_in_block bad_string_value_in_block
+             bad_weak_identity_of_existing ok_first_of_argv ok_identity_of_existing
+             ok_slot_only_stored_in_block]
+    assert_equal(all, reported_functions("fresh_sources.c"))
+    assert_equal(all.grep(/\Abad_/),
+                 reported_functions("fresh_sources.c", "-gc-guard-check-fresh-only"))
+  end
+
   # The callers of a function are checked while the callers of theirs are
   # looked up and added to the tables of the analysis
   def test_argument_kept_by_long_chain_of_callers
