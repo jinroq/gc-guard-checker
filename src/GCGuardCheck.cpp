@@ -1932,15 +1932,21 @@ private:
   // std::nullopt), comes from: in a variable on the stack, at its start,
   // what is stored there; elsewhere in it (an element of an array, a field
   // of a struct), possibly a new object, as its stores are not tracked; in
-  // other memory (argv), an object referred to from there
+  // other memory (argv), an object referred to from there. Through an
+  // address that may be of one of several objects (chosen by a phi or a
+  // select), one of them a variable, possibly a new object.
   std::optional<CallBase *> freshFromMemory(Value *Ptr,
                                             std::optional<int64_t> Offset,
                                             const DataLayout &DL,
                                             DenseMap<Value *, unsigned> &Visited,
                                             unsigned Depth) {
-    auto *Slot = dyn_cast<AllocaInst>(getUnderlyingObject(Ptr));
-    if (!Slot)
+    SmallVector<const Value *, 4> Objects;
+    getUnderlyingObjects(Ptr, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
+    if (none_of(Objects, [](const Value *O) { return isa<AllocaInst>(O); }))
       return std::nullopt;
+    if (Objects.size() != 1)
+      return nullptr;
+    auto *Slot = const_cast<AllocaInst *>(cast<AllocaInst>(Objects.front()));
     APInt Delta(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
     if (Ptr->stripAndAccumulateConstantOffsets(DL, Delta, true) != Slot ||
         !Offset || Delta.getSExtValue() + *Offset != 0)

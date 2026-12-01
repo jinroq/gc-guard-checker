@@ -345,3 +345,96 @@ j:
   %o = load i64, ptr %other
   ret i8 %ch
 }
+
+; v is read through an address chosen by a select between two slots, one
+; holding the argument and the other a new string. Reported, also with
+; -gc-guard-check-fresh-only.
+define i8 @bad_load_through_select_of_slots(i64 %arg, i1 %c) {
+entry:
+  %a = alloca i64
+  %b = alloca i64
+  store i64 %arg, ptr %a
+  %s = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %s, ptr %b
+  call void asm sideeffect "", "*m,*m"(ptr elementtype(i64) %a, ptr elementtype(i64) %b)
+  %p = select i1 %c, ptr %a, ptr %b
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same through a phi. Reported, also with -gc-guard-check-fresh-only.
+define i8 @bad_load_through_phi_of_slots(i64 %arg, i1 %c) {
+entry:
+  %a = alloca i64
+  %b = alloca i64
+  store i64 %arg, ptr %a
+  %s = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %s, ptr %b
+  call void asm sideeffect "", "*m,*m"(ptr elementtype(i64) %a, ptr elementtype(i64) %b)
+  br i1 %c, label %l, label %r
+l:
+  br label %j
+r:
+  br label %j
+j:
+  %p = phi ptr [ %a, %l ], [ %b, %r ]
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; v is read through an address chosen by a select between two elements of
+; an array given as an argument, referred to from elsewhere. Reported only
+; without -gc-guard-check-fresh-only (boundary).
+define i8 @bad_load_through_select_in_argument(ptr %argv, i1 %c) {
+entry:
+  %e1 = getelementptr i8, ptr %argv, i64 8
+  %p = select i1 %c, ptr %argv, ptr %e1
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; v is read from a slot holding a new string through a chain of twelve
+; GEPs, more than LLVM looks through by default (10). Reported, also with
+; -gc-guard-check-fresh-only.
+define i8 @bad_load_through_long_chain_to_slot() {
+entry:
+  %a = alloca [16 x i64]
+  %s = call i64 @rb_str_new_cstr(ptr @.str)
+  %e12 = getelementptr i8, ptr %a, i64 96
+  store i64 %s, ptr %e12
+  call void asm sideeffect "", "*m"(ptr elementtype([16 x i64]) %a)
+  %g1 = getelementptr i8, ptr %a, i64 8
+  %g2 = getelementptr i8, ptr %g1, i64 8
+  %g3 = getelementptr i8, ptr %g2, i64 8
+  %g4 = getelementptr i8, ptr %g3, i64 8
+  %g5 = getelementptr i8, ptr %g4, i64 8
+  %g6 = getelementptr i8, ptr %g5, i64 8
+  %g7 = getelementptr i8, ptr %g6, i64 8
+  %g8 = getelementptr i8, ptr %g7, i64 8
+  %g9 = getelementptr i8, ptr %g8, i64 8
+  %g10 = getelementptr i8, ptr %g9, i64 8
+  %g11 = getelementptr i8, ptr %g10, i64 8
+  %g12 = getelementptr i8, ptr %g11, i64 8
+  %v = load i64, ptr %g12
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}

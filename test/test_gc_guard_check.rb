@@ -185,8 +185,16 @@ class TestGCGuardCheck < Test::Unit::TestCase
                   "bad_slot_to_other_argument_of_function_reading_values",
                   "bad_store_through_phi_pointing_to_slot", "bad_store_through_returned_address",
                   "bad_store_through_select", "bad_value_stored_through_ambiguous_holder",
-                  "bad_value_stored_through_select"],
+                  "bad_value_stored_through_select", "bad_load_through_long_chain_to_slot",
+                  "bad_load_through_phi_of_slots", "bad_load_through_select_in_argument",
+                  "bad_load_through_select_of_slots"].sort,
                  reported_functions("slot_addresses.ll"))
+    # A value read through an address that may be of a slot may be what is
+    # stored there
+    fresh = reported_functions("slot_addresses.ll", "-gc-guard-check-fresh-only")
+    assert_equal(["bad_load_through_long_chain_to_slot", "bad_load_through_phi_of_slots",
+                  "bad_load_through_select_of_slots"],
+                 fresh.grep(/\Abad_load_through_/))
   end
 
   def test_holders_of_slot_addresses

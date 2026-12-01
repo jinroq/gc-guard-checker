@@ -220,8 +220,11 @@ or nil (any of them, so a new object in a local array given as `argv` is
 followed). Elsewhere in it (an element of an array, a field of a struct), whose
 stores are not tracked, it may be a new object; such a value kept by the
 struct on the stack is reported too (`opt->src.enc.name` in
-`ruby_process_options`). A function in the module returning what an argument
-points to returns, through `argv`, an object referred to from there, and
+`ruby_process_options`). So is one loaded through an address chosen by a phi
+or a select, one of whose choices is a local variable (the buffer of
+`ALLOCV_N`, on the stack or in the heap by its size). A function in the
+module returning what an argument points to returns, through `argv`, an
+object referred to from there, and
 through the address of a local variable, what the variable holds at that
 offset. Callers in
 other files are seen when the files are linked into one module: after
