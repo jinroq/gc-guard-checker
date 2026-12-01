@@ -310,6 +310,28 @@ class TestGCGuardCheck < Test::Unit::TestCase
     end
   end
 
+  # gc.c compiled with a relative path and -fdebug-compilation-dir=., linked
+  # with files of absolute paths: the relative path is taken from the working
+  # directory of opt
+  def test_gc_files_with_relative_debug_paths
+    Dir.mktmpdir do |dir|
+      lls = %w[gc_effects_linked.c gc_effects_other.c gc/default.c].map.with_index do |f, i|
+        ll = File.join(dir, "#{i}.ll")
+        run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-Wno-macro-redefined",
+             "-I#{RUBY_SRC}/include", "-I#{arch_include}", File.join(FIXTURES, f), "-o", ll)
+        ll
+      end
+      gc_ll = File.join(dir, "gc.ll")
+      run!(File.join(LLVM_BIN, "clang"), "-O2", "-g", "-S", "-emit-llvm", "-fdebug-compilation-dir=.",
+           "gc.c", "-o", gc_ll, chdir: FIXTURES)
+      linked = File.join(dir, "linked.ll")
+      run!(File.join(LLVM_BIN, "llvm-link"), "-S", *lls, gc_ll, "-o", linked)
+      reports = run_pass(linked, chdir: FIXTURES)
+      assert_equal(%w[bad_gc_c bad_gc_default bad_other_allocate],
+                   reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort)
+    end
+  end
+
   # A file under gc/ without gc.c next to it in the module is not the GC's:
   # the roots of the sources are found from gc.c
   def test_gc_files_need_gc_c_in_module
@@ -409,10 +431,10 @@ class TestGCGuardCheck < Test::Unit::TestCase
     end
   end
 
-  def run_pass(ll, *pass_args)
+  def run_pass(ll, *pass_args, chdir: Dir.pwd)
     env = PRELOAD ? { "LD_PRELOAD" => PRELOAD, "ASAN_OPTIONS" => "detect_leaks=0" } : {}
     run!(env, File.join(LLVM_BIN, "opt"), "-load-pass-plugin=#{PLUGIN}",
-         "-passes=gc-guard-check", *pass_args, "-disable-output", ll)
+         "-passes=gc-guard-check", *pass_args, "-disable-output", ll, chdir: chdir)
   end
 
   def arch_include

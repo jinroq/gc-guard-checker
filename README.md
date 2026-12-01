@@ -105,7 +105,9 @@ A call is considered not to trigger GC when it
   (`rb_gc_impl_new_obj`, ...), are taken to trigger GC whatever their bodies.
   Telling the files apart needs debug info (`-g`), and `gc.c` compiled into
   the module, from whose directory the `gc` directory is found (a directory
-  named `gc` further up the paths does not count). A GC built separately
+  named `gc` further up the paths does not count). A path relative in debug
+  info (built with `-fdebug-compilation-dir=.`) is taken from the working
+  directory of `opt`. A GC built separately
   (modular GC) is called through function pointers, which count anyway.
 
 A `VALUE` that is only accessed as a non-Ruby struct (by its TBAA type) is

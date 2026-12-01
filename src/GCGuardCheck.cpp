@@ -27,6 +27,7 @@
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -377,12 +378,15 @@ bool isGCEntryFunction(StringRef Name) {
   return Names.contains(Name);
 }
 
-// The absolute path of a file in debug info, without . and ..
+// The absolute path of a file in debug info, without . and ... A path still
+// relative with the directory of the compilation (built with
+// -fdebug-compilation-dir=.) is taken from the working directory.
 std::string fullPath(const DIFile &File) {
   SmallString<256> Path(File.getDirectory());
   sys::path::append(Path, File.getFilename());
   if (sys::path::is_absolute(File.getFilename()))
     Path = File.getFilename();
+  sys::fs::make_absolute(Path);
   sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
   return std::string(Path);
 }
