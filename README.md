@@ -216,7 +216,8 @@ local variable. At its start, it is what is stored there: a call writing to
 the variable (`StringValue(s)`, which may convert by `#to_str`), a store of a
 part of it or a store not known may put a new object there, except
 `rb_scan_args` with a format of numbers only, which writes elements of `argv`
-or nil. Elsewhere in it (an element of an array, a field of a struct), whose
+or nil (any of them, so a new object in a local array given as `argv` is
+followed). Elsewhere in it (an element of an array, a field of a struct), whose
 stores are not tracked, it may be a new object; such a value kept by the
 struct on the stack is reported too (`opt->src.enc.name` in
 `ruby_process_options`). A function in the module returning what an argument

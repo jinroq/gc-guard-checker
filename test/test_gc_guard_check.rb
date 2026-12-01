@@ -238,11 +238,12 @@ class TestGCGuardCheck < Test::Unit::TestCase
              bad_first_of_variable_element bad_load_of_local_array_element
              bad_load_of_local_array_first bad_nth_of_local_array
              bad_partly_overwritten_local bad_reached_by_two_paths
-             bad_reached_by_two_paths_2 bad_scan_args_format_unknown bad_scan_args_rest
-             bad_second_of_local_array bad_slot_address_to_global_in_block bad_string_value_in_block
-             bad_weak_identity_of_existing ok_first_of_argv ok_first_of_local_array
-             ok_identity_of_existing ok_scan_args_kw_numbers ok_scan_args_numbers
-             ok_slot_only_stored_in_block ok_wholly_overwritten_local]
+             bad_reached_by_two_paths_2 bad_scan_args_format_unknown bad_scan_args_from_local_array
+             bad_scan_args_rest bad_second_of_local_array bad_slot_address_to_global_in_block
+             bad_string_value_in_block bad_weak_identity_of_existing ok_first_of_argv
+             ok_first_of_local_array ok_identity_of_existing ok_scan_args_from_held_array
+             ok_scan_args_kw_numbers ok_scan_args_numbers ok_slot_only_stored_in_block
+             ok_wholly_overwritten_local]
     assert_equal(all, reported_functions("fresh_sources.c"))
     assert_equal(all.grep(/\Abad_/),
                  reported_functions("fresh_sources.c", "-gc-guard-check-fresh-only"))

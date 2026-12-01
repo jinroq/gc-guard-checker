@@ -1869,41 +1869,63 @@ private:
     return F && Names.contains(F->getName());
   }
 
-  // Whether the call writes only objects referred to from elsewhere through
-  // the pointers it receives: rb_scan_args with a format of numbers only,
-  // which writes elements of argv or nil (with "*", ":" or "&", it writes a
-  // new Array, Hash or Proc)
-  static bool writesExistingObjectsOnly(const CallBase &CB) {
-    static const StringMap<unsigned> FormatIndex = {
-        {"rb_scan_args", 2},
-        {"rb_scan_args_kw", 3},
+  // The positions of the arguments of rb_scan_args and rb_scan_args_kw
+  struct ScanArgsPositions {
+    unsigned Argv;
+    unsigned Format;
+  };
+
+  static std::optional<ScanArgsPositions> scanArgsPositions(const CallBase &CB) {
+    static const StringMap<ScanArgsPositions> Positions = {
+        {"rb_scan_args", {1, 2}},
+        {"rb_scan_args_kw", {2, 3}},
     };
     const Function *Callee = CB.getCalledFunction();
     if (!Callee)
-      return false;
-    auto It = FormatIndex.find(Callee->getName());
+      return std::nullopt;
+    auto It = Positions.find(Callee->getName());
+    if (It == Positions.end())
+      return std::nullopt;
+    return It->second;
+  }
+
+  // Whether the call writes through the pointers it receives only elements
+  // of its argv or nil: rb_scan_args with a format of numbers only (with "*",
+  // ":" or "&", it writes a new Array, Hash or Proc)
+  static bool copiesFromArgvOnly(const CallBase &CB) {
+    auto Pos = scanArgsPositions(CB);
     StringRef Format;
-    return It != FormatIndex.end() && CB.arg_size() > It->second &&
-           getConstantStringInfo(CB.getArgOperand(It->second), Format) &&
+    return Pos && CB.arg_size() > Pos->Format &&
+           getConstantStringInfo(CB.getArgOperand(Pos->Format), Format) &&
            all_of(Format, [](char C) { return isDigit(C); });
   }
 
-  // The values a load of the VALUE at the start of Slot may read: the stored
-  // ones, or std::nullopt when a call (rb_string_value(&s), which may convert
-  // by #to_str), a store of part of it, or a store not known may put a new
+  // What a load of the VALUE at the start of a slot may read: the values
+  // stored, and the elements of the arrays rb_scan_args copies from
+  struct SlotContents {
+    SmallVector<Value *, 4> Stored;
+    SmallVector<Value *, 2> CopiedFromArrays;
+  };
+
+  // std::nullopt when a call (rb_string_value(&s), which may convert by
+  // #to_str), a store of part of it, or a store not known may put a new
   // object there
-  std::optional<SmallVector<Value *, 4>> storedValues(AllocaInst *Slot) {
-    if (hasUnknownStores(Slot) ||
-        any_of(callsWritingTo(Slot),
-               [](CallBase *CB) { return !writesExistingObjectsOnly(*CB); }))
+  std::optional<SlotContents> slotContents(AllocaInst *Slot) {
+    if (hasUnknownStores(Slot))
       return std::nullopt;
-    SmallVector<Value *, 4> Values;
+    SlotContents Contents;
+    for (CallBase *CB : callsWritingTo(Slot)) {
+      if (!copiesFromArgvOnly(*CB))
+        return std::nullopt;
+      Contents.CopiedFromArrays.push_back(
+          CB->getArgOperand(scanArgsPositions(*CB)->Argv));
+    }
     for (auto &[SI, Exact] : collectSlotUses(Slot).Stores) {
       if (!Exact)
         return std::nullopt;
-      Values.push_back(SI->getValueOperand());
+      Contents.Stored.push_back(SI->getValueOperand());
     }
-    return Values;
+    return Contents;
   }
 
   // Where the VALUE read through Ptr, with Offset more (unknown as
@@ -1923,11 +1945,15 @@ private:
     if (Ptr->stripAndAccumulateConstantOffsets(DL, Delta, true) != Slot ||
         !Offset || Delta.getSExtValue() + *Offset != 0)
       return nullptr;
-    auto Values = storedValues(Slot);
-    if (!Values)
+    auto Contents = slotContents(Slot);
+    if (!Contents)
       return nullptr;
-    for (Value *Stored : *Values)
+    for (Value *Stored : Contents->Stored)
       if (auto R = freshSource(Stored, Visited, Depth))
+        return R;
+    // Any element of the array may be copied
+    for (Value *Array : Contents->CopiedFromArrays)
+      if (auto R = freshFromMemory(Array, std::nullopt, DL, Visited, Depth + 1))
         return R;
     return std::nullopt;
   }
@@ -2094,15 +2120,8 @@ private:
   // to only read: argv of rb_scan_args and rb_scan_args_kw (unlike the
   // pointers after the format, which they write to)
   static bool onlyReadsValueArray(const CallBase &CB, unsigned ArgNo) {
-    static const StringMap<unsigned> ArgvIndex = {
-        {"rb_scan_args", 1},
-        {"rb_scan_args_kw", 2},
-    };
-    const Function *Callee = CB.getCalledFunction();
-    if (!Callee)
-      return false;
-    auto It = ArgvIndex.find(Callee->getName());
-    return It != ArgvIndex.end() && It->second == ArgNo;
+    auto Pos = scanArgsPositions(CB);
+    return Pos && Pos->Argv == ArgNo;
   }
 
   // Whether something may write through Ptr (or what is derived from it).

@@ -363,6 +363,39 @@ bad_scan_args_rest(int argc, VALUE *argv)
     return p[0];
 }
 
+/* rb_scan_args given a local array of a new string as argv, which it writes
+ * to s. Reported. */
+long
+bad_scan_args_from_local_array(void)
+{
+    const char *p;
+    {
+        VALUE args[1] = {rb_str_new_cstr("x")};
+        VALUE s;
+        (rb_scan_args)(1, args, "1", &s);
+        p = RSTRING_PTR(s);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
+struct values { int argc; const VALUE *argv; };
+
+/* The same with argv held by a struct, an array referred to from elsewhere.
+ * Not reported (boundary). */
+long
+ok_scan_args_from_held_array(const struct values *vs)
+{
+    const char *p;
+    {
+        VALUE s;
+        (rb_scan_args)(vs->argc, vs->argv, "1", &s);
+        p = RSTRING_PTR(s);
+    }
+    rb_ary_new();
+    return p[0];
+}
+
 /* A format not known as a constant. Reported. */
 long
 bad_scan_args_format_unknown(int argc, VALUE *argv, const char *fmt)
