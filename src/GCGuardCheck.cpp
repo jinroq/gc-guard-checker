@@ -380,13 +380,17 @@ bool isGCEntryFunction(StringRef Name) {
 
 // The absolute path of a file in debug info, without . and ... A path still
 // relative with the directory of the compilation (built with
-// -fdebug-compilation-dir=.) is taken from the working directory.
+// -fdebug-compilation-dir=.) is taken from the working directory, as the
+// directory it was built in is not recorded; files built in different
+// directories this way may then be mistaken for the GC's, which only adds
+// reports. Without the working directory, the path stays relative.
 std::string fullPath(const DIFile &File) {
   SmallString<256> Path(File.getDirectory());
   sys::path::append(Path, File.getFilename());
   if (sys::path::is_absolute(File.getFilename()))
     Path = File.getFilename();
-  sys::fs::make_absolute(Path);
+  if (SmallString<256> Absolute(Path); !sys::fs::make_absolute(Absolute))
+    Path = Absolute;
   sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
   return std::string(Path);
 }

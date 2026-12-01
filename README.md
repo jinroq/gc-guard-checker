@@ -107,7 +107,9 @@ A call is considered not to trigger GC when it
   the module, from whose directory the `gc` directory is found (a directory
   named `gc` further up the paths does not count). A path relative in debug
   info (built with `-fdebug-compilation-dir=.`) is taken from the working
-  directory of `opt`. A GC built separately
+  directory of `opt`, as the directory it was built in is not recorded;
+  files built in different directories this way and linked together may be
+  mistaken for the GC's, which only adds reports. A GC built separately
   (modular GC) is called through function pointers, which count anyway.
 
 A `VALUE` that is only accessed as a non-Ruby struct (by its TBAA type) is
