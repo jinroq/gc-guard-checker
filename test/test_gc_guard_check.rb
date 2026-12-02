@@ -187,14 +187,15 @@ class TestGCGuardCheck < Test::Unit::TestCase
                   "bad_store_through_phi_pointing_to_slot", "bad_store_through_returned_address",
                   "bad_store_through_select", "bad_value_stored_through_ambiguous_holder",
                   "bad_value_stored_through_select", "bad_load_through_long_chain_to_slot",
-                  "bad_load_through_phi_of_slots", "bad_load_through_select_in_argument",
-                  "bad_load_through_select_of_slots"].sort,
+                  "bad_load_through_phi_of_arguments_in_loop", "bad_load_through_phi_of_slots",
+                  "bad_load_through_phi_of_slots_in_loop", "bad_load_through_select_in_argument", "bad_load_through_select_of_slots",
+                  "bad_load_through_select_of_slots_of_argument"].sort,
                  reported_functions("slot_addresses.ll"))
     # A value read through an address that may be of a slot may be what is
     # stored there
     fresh = reported_functions("slot_addresses.ll", "-gc-guard-check-fresh-only")
     assert_equal(["bad_load_through_long_chain_to_slot", "bad_load_through_phi_of_slots",
-                  "bad_load_through_select_of_slots"],
+                  "bad_load_through_phi_of_slots_in_loop", "bad_load_through_select_of_slots"],
                  fresh.grep(/\Abad_load_through_/))
   end
 
@@ -272,6 +273,32 @@ class TestGCGuardCheck < Test::Unit::TestCase
     line = reports.find { |l| l.start_with?("gc-guard-check: bad_callee_of_new_value:") }
     refute_nil(line)
     assert_match(/\[passed by caller_of_new_value at [^\]]*fresh_values\.c:\d+\] \[origin=argument\]$/, line)
+  end
+
+  def test_fresh_values_returned_by_functions_in_module
+    all = %w[bad_field_or_new bad_filled bad_first_or_global_of_local_array
+             bad_nested_getters_beyond_limit bad_nth_of_argv_or_local bad_recursive_field
+             bad_recursive_given_new bad_self_or_field_of_new_value bad_self_or_field_through_two
+             bad_store_new_or_global ok_first_or_global_of_held_array
+             ok_first_or_global_of_local_array_first ok_global_or_field
+             ok_looked_up ok_looked_up_by_id ok_looked_up_in_block ok_recursive_field
+             ok_self_or_field_of_deep_argument
+             ok_self_or_field_of_existing ok_self_or_field_through_two]
+    assert_equal(all, reported_functions("fresh_returned_values.c"))
+    assert_equal(all.grep(/\Abad_/),
+                 reported_functions("fresh_returned_values.c", "-gc-guard-check-fresh-only"))
+  end
+
+  # The bodies of the GC and of the VM running Ruby code are not followed:
+  # what they return is read from their memory, but may be a new object
+  def test_fresh_values_made_by_gc_and_vm
+    names = ->(reports) { reports.lines.filter_map { |l| l[REPORT_RE, 1] }.uniq.sort }
+    assert_equal(%w[bad_impl_new_or_global bad_loop_result_or_global bad_new_or_global
+                    bad_result_or_global ok_field_or_global],
+                 names.(analyze_linked(%w[fresh_allocated.c gc.c])))
+    assert_equal(%w[bad_impl_new_or_global bad_loop_result_or_global bad_new_or_global
+                    bad_result_or_global],
+                 names.(analyze_linked(%w[fresh_allocated.c gc.c], "-gc-guard-check-fresh-only")))
   end
 
   def test_fresh_values_with_callers_in_other_files

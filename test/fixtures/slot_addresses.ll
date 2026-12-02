@@ -438,3 +438,74 @@ entry:
   %ch = load i8, ptr %ptr
   ret i8 %ch
 }
+
+; v is read through an address chosen by a select between two slots, both
+; holding the argument. Reported only without -gc-guard-check-fresh-only
+; (boundary: each address is followed).
+define i8 @bad_load_through_select_of_slots_of_argument(i64 %arg, i1 %c) {
+entry:
+  %a = alloca i64
+  %b = alloca i64
+  store i64 %arg, ptr %a
+  store i64 %arg, ptr %b
+  call void asm sideeffect "", "*m,*m"(ptr elementtype(i64) %a, ptr elementtype(i64) %b)
+  %p = select i1 %c, ptr %a, ptr %b
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; v is read through an address chosen around a loop, from a slot holding the
+; argument or an array of the argument and a new string, moved by an element
+; in the loop. Reported, also with -gc-guard-check-fresh-only, as the offset
+; is not known.
+define i8 @bad_load_through_phi_of_slots_in_loop(i64 %arg, i1 %c, i1 %d) {
+entry:
+  %a = alloca [2 x i64]
+  %b = alloca i64
+  store i64 %arg, ptr %a
+  %s = call i64 @rb_str_new_cstr(ptr @.str)
+  %a1 = getelementptr i8, ptr %a, i64 8
+  store i64 %s, ptr %a1
+  store i64 %arg, ptr %b
+  call void asm sideeffect "", "*m,*m"(ptr elementtype([2 x i64]) %a, ptr elementtype(i64) %b)
+  br label %loop
+loop:
+  %p = phi ptr [ %b, %entry ], [ %q, %loop ]
+  %next = getelementptr i8, ptr %p, i64 8
+  %q = select i1 %c, ptr %a, ptr %next
+  br i1 %d, label %loop, label %done
+done:
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}
+
+; The same with arrays given as arguments, referred to from elsewhere.
+; Reported only without -gc-guard-check-fresh-only (boundary: the address
+; around the loop is followed once).
+define i8 @bad_load_through_phi_of_arguments_in_loop(ptr %argv1, ptr %argv2, i1 %c, i1 %d) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %argv1, %entry ], [ %q, %loop ]
+  %next = getelementptr i8, ptr %p, i64 8
+  %q = select i1 %c, ptr %argv2, ptr %next
+  br i1 %d, label %loop, label %done
+done:
+  %v = load i64, ptr %p
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  ret i8 %ch
+}

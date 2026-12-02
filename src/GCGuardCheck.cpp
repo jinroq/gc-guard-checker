@@ -1795,7 +1795,8 @@ bool isLiveAt(Value *V, Instruction *C, const DominatorTree &DT,
 // callback, stored in a table, ...), may have unknown callers.
 class CallerAnalysis {
 public:
-  explicit CallerAnalysis(FunctionAnalysisManager &FAM) : FAM(FAM) {}
+  CallerAnalysis(Module &M, FunctionAnalysisManager &FAM)
+      : FAM(FAM), GCSourceRoots(gcSourceRoots(M)) {}
 
   bool isKeptAlive(Value *V, unsigned Depth = 0) {
     if (auto *A = dyn_cast<Argument>(V))
@@ -1993,6 +1994,17 @@ private:
            all_of(Format, [](char C) { return isDigit(C); });
   }
 
+  // Whether the call writes through the pointers it receives only a value
+  // found in a table (st_lookup, rb_id_table_lookup, ...), an object referred
+  // to from there
+  static bool writesTableValueOnly(const CallBase &CB) {
+    static const StringSet<> Names = {"rb_st_lookup", "rb_st_get_key",
+                                      "rb_id_table_lookup",
+                                      "rb_hash_stlike_lookup"};
+    const Function *Callee = CB.getCalledFunction();
+    return Callee && Names.contains(Callee->getName());
+  }
+
   // What a load of the VALUE at the start of a slot may read: the values
   // stored, and the elements of the arrays rb_scan_args copies from
   struct SlotContents {
@@ -2008,6 +2020,8 @@ private:
       return std::nullopt;
     SlotContents Contents;
     for (CallBase *CB : callsWritingTo(Slot)) {
+      if (writesTableValueOnly(*CB))
+        continue;
       if (!copiesFromArgvOnly(*CB))
         return std::nullopt;
       Contents.CopiedFromArrays.push_back(
@@ -2025,9 +2039,11 @@ private:
   // std::nullopt), comes from: in a variable on the stack, at its start,
   // what is stored there; elsewhere in it (an element of an array, a field
   // of a struct), possibly a new object, as its stores are not tracked; in
-  // other memory (argv), an object referred to from there. Through an
-  // address that may be of one of several objects (chosen by a phi or a
-  // select), one of them a variable, possibly a new object.
+  // other memory (argv), an object referred to from there. An address chosen
+  // by a phi or a select is followed by each of the addresses, at the offset
+  // from it; around a loop, the offset is not known, so through an address
+  // that may be of one of several objects, one of them a variable, possibly
+  // a new object.
   std::optional<CallBase *> freshFromMemory(Value *Ptr,
                                             std::optional<int64_t> Offset,
                                             const DataLayout &DL,
@@ -2035,6 +2051,53 @@ private:
                                             unsigned Depth) {
     SmallVector<const Value *, 4> Objects;
     getUnderlyingObjects(Ptr, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
+    if (Objects.size() > 1) {
+      APInt Delta(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+      Value *Base = Ptr->stripAndAccumulateConstantOffsets(DL, Delta, true);
+      SmallVector<Value *, 4> Addresses;
+      if (auto *PN = dyn_cast<PHINode>(Base))
+        Addresses.append(PN->incoming_values().begin(),
+                         PN->incoming_values().end());
+      else if (auto *SI = dyn_cast<SelectInst>(Base))
+        Addresses.append({SI->getTrueValue(), SI->getFalseValue()});
+      if (!Addresses.empty() && SplitAddresses.insert(Base).second) {
+        std::optional<int64_t> BaseOffset;
+        if (Offset)
+          BaseOffset = *Offset + Delta.getSExtValue();
+        std::optional<CallBase *> R;
+        for (Value *Address : Addresses)
+          if ((R = freshFromMemory(Address, BaseOffset, DL, Visited, Depth)))
+            break;
+        SplitAddresses.erase(Base);
+        return R;
+      }
+    }
+    // Through an argument of a function whose body is followed, what the
+    // call passes points to (at an offset known only when it is the only
+    // object). What the function writes there is seen from the caller: in a
+    // variable, by the call taking its address (see slotContents); elsewhere,
+    // an object referred to from there. A variable on the stack among the
+    // objects may hold a new object.
+    if (any_of(Objects, [&](const Value *O) { return followedCallOf(O); })) {
+      for (const Value *O : Objects) {
+        if (isa<AllocaInst>(O))
+          return nullptr;
+        auto *A = const_cast<Argument *>(dyn_cast<Argument>(O));
+        if (!A || !followedCallOf(A))
+          continue;
+        APInt Delta(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+        std::optional<int64_t> ArgOffset;
+        if (Objects.size() == 1 && Offset &&
+            Ptr->stripAndAccumulateConstantOffsets(DL, Delta, true) == A)
+          ArgOffset = Delta.getSExtValue() + *Offset;
+        if (auto R = inCallerOf(A, [&](Value *Passed,
+                                       DenseMap<Value *, unsigned> &V) {
+              return freshFromMemory(Passed, ArgOffset, DL, V, Depth + 1);
+            }))
+          return R;
+      }
+      return std::nullopt;
+    }
     if (none_of(Objects, [](const Value *O) { return isa<AllocaInst>(O); }))
       return std::nullopt;
     if (Objects.size() != 1)
@@ -2063,14 +2126,23 @@ private:
   std::optional<CallBase *> freshSource(Value *V,
                                         DenseMap<Value *, unsigned> &Visited,
                                         unsigned Depth) {
-    if (Depth > 4 || isa<Constant>(V))
+    if (isa<Constant>(V))
       return std::nullopt;
+    if (Depth > 4) {
+      DepthExceeded = true;
+      return std::nullopt;
+    }
     if (auto [It, New] = Visited.try_emplace(V, Depth); !New) {
       if (It->second <= Depth)
         return std::nullopt;
       It->second = Depth;
     }
     if (auto *A = dyn_cast<Argument>(V)) {
+      // Of a function whose body is followed, what the call passes
+      if (followedCallOf(A))
+        return inCallerOf(A, [&](Value *Passed, DenseMap<Value *, unsigned> &V) {
+          return freshSource(Passed, V, Depth + 1);
+        });
       for (Use &U : A->getParent()->uses()) {
         auto *CB = dyn_cast<CallBase>(U.getUser());
         if (!CB || !CB->isCallee(&U) || CB->arg_size() <= A->getArgNo())
@@ -2088,17 +2160,20 @@ private:
       Function *F = CB->getCalledFunction();
       if (returnsExistingObject(F))
         return std::nullopt;
+      if (!F || !hasKnownBody(*F))
+        return nullptr;
       // A function defined here returning one of its arguments, or what one
       // points to (see freshFromMemory)
-      if (F && hasKnownBody(*F))
-        if (auto Src = returnedSource(*F); Src && CB->arg_size() > Src->ArgNo) {
-          Value *Arg = CB->getArgOperand(Src->ArgNo);
-          if (!Src->ThroughPointer)
-            return freshSource(Arg, Visited, Depth);
-          return freshFromMemory(Arg, Src->Offset, CB->getDataLayout(),
-                                 Visited, Depth);
-        }
-      return nullptr;
+      if (auto Src = returnedSource(*F); Src && CB->arg_size() > Src->ArgNo) {
+        Value *Arg = CB->getArgOperand(Src->ArgNo);
+        if (!Src->ThroughPointer)
+          return freshSource(Arg, Visited, Depth);
+        return freshFromMemory(Arg, Src->Offset, CB->getDataLayout(),
+                               Visited, Depth);
+      }
+      if (makesObjectsElsewhere(*F))
+        return nullptr;
+      return freshReturnedBy(*CB, *F, Visited, Depth);
     }
     SmallVector<Value *, 4> Sources;
     if (auto *PN = dyn_cast<PHINode>(V))
@@ -2114,6 +2189,91 @@ private:
       if (auto R = freshSource(Src, Visited, Depth))
         return R;
     return std::nullopt;
+  }
+
+  // Whether what F returns may be a new object read from memory not
+  // followed: of the GC (an object allocated from a free list), or the
+  // stack of the VM running Ruby code (vm_exec, named rb_vm_exec by a macro,
+  // and its loop vm_exec_core)
+  bool makesObjectsElsewhere(const Function &F) const {
+    static const StringSet<> VMNames = {"rb_vm_exec", "vm_exec_core"};
+    StringRef Name = F.getName();
+    return isGCEntryFunction(Name) || isInGCFiles(F, GCSourceRoots) ||
+           VMNames.contains(Name);
+  }
+
+  // The call followed into the body of the function the argument O belongs
+  // to, the innermost one, or nullptr
+  CallBase *followedCallOf(const Value *O) const {
+    auto *A = dyn_cast<Argument>(O);
+    if (!A)
+      return nullptr;
+    for (CallBase *CB : reverse(Followed))
+      if (CB->getCalledFunction() == A->getParent())
+        return CB;
+    return nullptr;
+  }
+
+  // Fn applied to what the call followed into A's function passes as A, in
+  // the caller, where the values are visited anew, as they are those of
+  // another context. (The calls followed from inside the callee still are,
+  // which changes nothing: a function is followed once at a time, so they
+  // are not of the caller's arguments, and a call to one of them in the
+  // caller is followed by its arguments, its other sources being followed
+  // inside.) Reaching the depth limit there is as reaching it without
+  // following the call, which matters only inside the body of a call
+  // followed further out.
+  template <typename FnT>
+  std::optional<CallBase *> inCallerOf(Argument *A, FnT Fn) {
+    CallBase *CB = followedCallOf(A);
+    if (CB->arg_size() <= A->getArgNo())
+      return nullptr;
+    bool InsideOuter = Followed.front() != CB;
+    bool InnerExceeded = std::exchange(DepthExceeded, false);
+    DenseMap<Value *, unsigned> Visited;
+    auto R = Fn(CB->getArgOperand(A->getArgNo()), Visited);
+    DepthExceeded = InnerExceeded || (DepthExceeded && InsideOuter);
+    return R;
+  }
+
+  // What a function defined here returns, followed in its body, its
+  // arguments being what CB passes (see inCallerOf): nullptr when it may be a
+  // new object made there or deeper, which it is also taken to be when the
+  // depth limit is reached. A call back to a function being followed
+  // (recursion) returns what that function returns, followed in the outer
+  // call, but given what this call passes: only the arguments are followed.
+  std::optional<CallBase *> freshReturnedBy(CallBase &CB, Function &F,
+                                            DenseMap<Value *, unsigned> &Visited,
+                                            unsigned Depth) {
+    if (CB.arg_size() < F.arg_size())
+      return nullptr;
+    if (any_of(Followed,
+               [&](CallBase *O) { return O->getCalledFunction() == &F; })) {
+      for (Value *Arg : CB.args()) {
+        auto R = Arg->getType()->isPointerTy()
+                     ? freshFromMemory(Arg, std::nullopt, CB.getDataLayout(),
+                                       Visited, Depth + 1)
+                     : freshSource(Arg, Visited, Depth + 1);
+        if (R)
+          return R;
+      }
+      return std::nullopt;
+    }
+    bool OuterExceeded = std::exchange(DepthExceeded, false);
+    Followed.push_back(&CB);
+    DenseMap<Value *, unsigned> Inside;
+    std::optional<CallBase *> Result;
+    for (BasicBlock &BB : F) {
+      auto *RI = dyn_cast<ReturnInst>(BB.getTerminator());
+      if (RI && RI->getReturnValue() &&
+          (Result = freshSource(RI->getReturnValue(), Inside, Depth + 1)))
+        break;
+    }
+    Followed.pop_back();
+    if (!Result && DepthExceeded)
+      Result = nullptr;
+    DepthExceeded = OuterExceeded;
+    return Result;
   }
 
   bool isKeptAcrossCall(Value *Arg, CallBase *CB) {
@@ -2266,6 +2426,7 @@ private:
   }
 
   FunctionAnalysisManager &FAM;
+  SmallVector<std::string, 1> GCSourceRoots;
   DenseMap<Function *, FunctionUses> Uses;
   DenseMap<Function *, std::optional<ReturnedSource>> Returned;
   DenseMap<Argument *, bool> ArgCache;
@@ -2275,6 +2436,14 @@ private:
   unsigned MinAssumedDepth = UINT_MAX;
   DenseMap<Function *, std::unique_ptr<Reachability>> Reach;
   SlotScanCache SlotScans;
+  // The calls whose callees' bodies are being followed by freshSource,
+  // innermost last (see freshReturnedBy)
+  SmallVector<CallBase *, 4> Followed;
+  // Whether freshSource stopped at its depth limit since this was cleared
+  bool DepthExceeded = false;
+  // The phis and selects of addresses being followed by each address in
+  // freshFromMemory
+  SmallPtrSet<Value *, 4> SplitAddresses;
 };
 
 bool isLiveAt(Value *V, Instruction *C, const DominatorTree &DT,
@@ -2751,7 +2920,7 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
-    CallerAnalysis CA(FAM);
+    CallerAnalysis CA(M, FAM);
     GCEffects GE(M, FAM);
     SlotUsesCache.clear();
     for (Function &F : M)

@@ -210,9 +210,19 @@ With `-gc-guard-check-fresh-only` (passed to `opt`), only the reports where
 to be real bugs in CRuby, as an object made by a conversion (`#to_str`,
 `#to_io`) or returned by a method (`#inspect`). A value returned by a call is
 taken as such, except from functions returning an object referred to from
-elsewhere (`rb_ivar_get`, `rb_hash_aref`, `rb_ary_entry`, `rb_sym2str`, ...),
-and so is an argument when a caller in the module passes such a value and
-does not keep it across the call. That caller is named in the report:
+elsewhere (`rb_ivar_get`, `rb_hash_aref`, `rb_ary_entry`, `rb_sym2str`, ...)
+and from functions in the module whose returned values, followed in their
+bodies, are all not such values (`rb_obj_fields`, returning the object itself
+or its fields object). The arguments of a function followed are what the call
+passes. The bodies of the GC (`gc.c` and the files under `gc/`, and the entry
+points of a GC built separately) and of the VM running Ruby code
+(`rb_vm_exec`, `vm_exec_core`) are not followed: what they return is read
+from their memory (a free list, the stack of the VM), but may be a new object.
+A call back to a function being followed is followed by its arguments only,
+and reaching the depth limit inside a body followed, the value is taken as
+possibly new. An argument is taken as such when a caller in the module passes
+such a value and does not keep it across the call. That caller is named in
+the report:
 
 ```
 ... without keeping it alive [passed by rb_str_downcase at .../string.c:10280] [origin=argument]
@@ -224,12 +234,17 @@ the variable (`StringValue(s)`, which may convert by `#to_str`), a store of a
 part of it or a store not known may put a new object there, except
 `rb_scan_args` with a format of numbers only, which writes elements of `argv`
 or nil (any of them, so a new object in a local array given as `argv` is
-followed). Elsewhere in it (an element of an array, a field of a struct), whose
+followed), and the lookups of tables (`st_lookup`, `rb_id_table_lookup`,
+`rb_hash_stlike_lookup`), which write a value found in the table. (A table
+whose values are not marked, as a weak one, is not told apart.) Elsewhere in
+it (an element of an array, a field of a struct), whose
 stores are not tracked, it may be a new object; such a value kept by the
 struct on the stack is reported too (`opt->src.enc.name` in
-`ruby_process_options`). So is one loaded through an address chosen by a phi
-or a select, one of whose choices is a local variable (the buffer of
-`ALLOCV_N`, on the stack or in the heap by its size). A function in the
+`ruby_process_options`). An address chosen by a phi or a select is followed
+by each of its choices, at the offset from each; a choice that is a local
+variable read at an offset not known (an index not constant, or an address
+moved around a loop) may hold a new object (the buffer of `ALLOCV_N`, on the
+stack or in the heap by its size, read at an index). A function in the
 module returning what an argument points to returns, through `argv`, an
 object referred to from there, and
 through the address of a local variable, what the variable holds at that
