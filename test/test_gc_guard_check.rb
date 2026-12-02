@@ -151,7 +151,8 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   def test_slots_and_pointers_on_the_same_path
-    assert_equal(["bad_call_receiving_last_byte_of_value", "bad_interior_pointer_in_escaped_slot",
+    assert_equal(["bad_call_receiving_last_byte_of_value", "bad_guard_of_copy_on_one_path",
+                  "bad_interior_pointer_in_escaped_slot",
                   "bad_origin_argument", "bad_origin_chain_over_limit",
                   "bad_origin_slot_overwritten_before_value", "bad_pointer_kept_after_slot_overwritten",
                   "bad_slot_address_to_scan_args", "bad_slot_overwritten_by_call", "bad_slot_overwritten_through_select"],
@@ -221,7 +222,10 @@ class TestGCGuardCheck < Test::Unit::TestCase
                   "bad_merged_offsets_through_frozen_integer",
                   "bad_merged_offsets_through_frozen_integer_2",
                   "bad_stored_through_guarded_ptr_val", "bad_stored_through_guarded_ptr",
-                  "bad_integer_reached_by_long_and_short_paths_to_store"].sort,
+                  "bad_integer_reached_by_long_and_short_paths_to_store",
+                  "bad_phi_with_constant_stored_then_guarded",
+                  "bad_value_stored_on_one_path_then_guarded",
+                  "bad_phi_of_value_stored_on_one_path_in_loop"].sort,
                  reported_functions("slot_writes.ll"))
     # Found by the checks before the confirmation on one path, which does not
     # take such a slot either, rather than giving up

@@ -104,6 +104,40 @@ public:
     return TB != DB || To->comesBefore(Def);
   }
 
+  // Whether To may be executed after From without executing any of Avoid in
+  // between
+  bool reachesAvoiding(const Instruction *From, const Instruction *To,
+                       const SmallPtrSetImpl<const Instruction *> &Avoid) const {
+    // Scans the instructions from It in its block: true when To comes first,
+    // false when one of Avoid does, and nullopt at the end of the block
+    auto Scan = [&](BasicBlock::const_iterator It,
+                    BasicBlock::const_iterator End) -> std::optional<bool> {
+      for (; It != End; ++It) {
+        if (&*It == To)
+          return true;
+        if (Avoid.contains(&*It))
+          return false;
+      }
+      return std::nullopt;
+    };
+    const BasicBlock *FB = From->getParent();
+    if (auto R = Scan(std::next(From->getIterator()), FB->end()))
+      return *R;
+    SmallPtrSet<const BasicBlock *, 32> Seen;
+    SmallVector<const BasicBlock *, 32> Worklist(succ_begin(FB), succ_end(FB));
+    while (!Worklist.empty()) {
+      const BasicBlock *B = Worklist.pop_back_val();
+      if (!Seen.insert(B).second)
+        continue;
+      auto R = Scan(B->begin(), B->end());
+      if (R && *R)
+        return true;
+      if (!R)
+        Worklist.append(succ_begin(B), succ_end(B));
+    }
+    return false;
+  }
+
 private:
   bool inCycle(const BasicBlock *BB) const {
     return successorsReach(BB).test(Index.lookup(BB));
@@ -606,9 +640,23 @@ bool isConstantAt(Value *V, const Instruction &C, const DominatorTree &DT) {
 // When DT and Base are given, a value W compared with v by icmp eq/ne is also
 // an alias if the "equal" edge dominates Base, since the compiler may replace
 // v with W there (equality propagation by GVN).
+//
+// Without WithConstantMerges, a phi/select merging a constant (orig = c ? v :
+// Qnil) is left out, with the values made from it: it is v only on some paths,
+// so that it being live does not tell that v is.
 SmallPtrSet<Value *, 8> collectValueAliases(Value *V,
                                             const DominatorTree *DT = nullptr,
-                                            const Instruction *Base = nullptr) {
+                                            const Instruction *Base = nullptr,
+                                            bool WithConstantMerges = true) {
+  auto MergesConstant = [](User *U) {
+    if (auto *SI = dyn_cast<SelectInst>(U))
+      return isa<Constant>(SI->getTrueValue()) ||
+             isa<Constant>(SI->getFalseValue());
+    if (auto *PN = dyn_cast<PHINode>(U))
+      return any_of(PN->incoming_values(),
+                    [](Value *In) { return isa<Constant>(In); });
+    return false;
+  };
   SmallPtrSet<Value *, 8> Aliases;
   SmallVector<Value *, 8> Worklist{V};
   while (!Worklist.empty()) {
@@ -618,6 +666,8 @@ SmallPtrSet<Value *, 8> collectValueAliases(Value *V,
     if (auto *CB = dyn_cast<CallBase>(A); CB && returnsFirstArgument(*CB))
       Worklist.push_back(CB->getArgOperand(0));
     for (User *U : A->users()) {
+      if (!WithConstantMerges && MergesConstant(U))
+        continue;
       if (isa<IntToPtrInst, PtrToIntInst, BitCastInst, AddrSpaceCastInst,
               PHINode>(U))
         Worklist.push_back(U);
@@ -836,6 +886,45 @@ bool mayBeOverwrittenBefore(AllocaInst *Slot, Value *V,
   if (!Def)
     Def = &*C->getFunction()->getEntryBlock().getFirstInsertionPt();
   return mayBeOverwrittenBetween(Slot, V, Def, Aliases, C, R);
+}
+
+// Whether To may be reached from the definition of X without X stored to the
+// slot (with the same bits), so that the slot still has what it had before
+// (orig = Qnil, then orig = v on one path only). A value loaded from the slot
+// is there already. For a phi, the slot holds the value the phi takes when
+// each incoming value is in the slot at the end of its incoming block (str =
+// rb_obj_as_string(str) and so on, each stored as assigned). A constant (or
+// any value not defined by an instruction) is not checked: a constant
+// incoming value is not an object, so it does not matter.
+bool mayBeReachedWithoutStore(AllocaInst *Slot, Value *X, const Instruction *To,
+                              const Reachability &R, unsigned Depth = 0) {
+  auto *Def = dyn_cast<Instruction>(X);
+  if (!Def)
+    return false;
+  if (auto *LI = dyn_cast<LoadInst>(X); LI && LI->getPointerOperand() == Slot)
+    return false;
+  SmallPtrSet<const Instruction *, 8> Stores;
+  for (Value *A : collectValueAliases(X, nullptr, nullptr,
+                                      /*WithConstantMerges=*/false))
+    for (User *U : A->users())
+      if (auto *SI = dyn_cast<StoreInst>(U);
+          SI && SI->getValueOperand() == A && SI->getPointerOperand() == Slot)
+        Stores.insert(SI);
+  if (!R.reachesAvoiding(Def, To, Stores))
+    return false;
+  auto *PN = dyn_cast<PHINode>(X);
+  if (!PN || Depth >= 4)
+    return true;
+  for (unsigned I = 0; I < PN->getNumIncomingValues(); ++I) {
+    Value *In = PN->getIncomingValue(I);
+    if (In == PN)
+      continue;
+    if (mayBeReachedWithoutStore(Slot, In,
+                                 PN->getIncomingBlock(I)->getTerminator(), R,
+                                 Depth + 1))
+      return true;
+  }
+  return false;
 }
 
 // Collects the slot and the values pointing to it. RB_GC_GUARD(v) stores the
@@ -2192,6 +2281,11 @@ bool isLiveAt(Value *V, Instruction *C, const DominatorTree &DT,
               const Instruction &Base, const Reachability &R,
               CallerAnalysis &CA, bool IncludeC) {
   auto Aliases = collectValueAliases(V, &DT, &Base);
+  // A slot holding a value merging v with a constant (orig = c ? v : Qnil)
+  // may not hold v, which is left to the confirmation on one path. The value
+  // itself used at C or after is v on the paths where it is.
+  auto SlotAliases =
+      collectValueAliases(V, &DT, &Base, /*WithConstantMerges=*/false);
   // The aliases computed before v, and computed again before C: new values
   SmallPtrSet<Value *, 8> Stale;
   for (Value *A : collectOrigins(V, DT))
@@ -2208,10 +2302,13 @@ bool isLiveAt(Value *V, Instruction *C, const DominatorTree &DT,
       continue;
     if (hasUseOfValueAtC(A, C, Carried, IncludeC))
       return true;
-    if (isResidentAt(A, V, Aliases, Base, C, CA.slotScans()))
+    if (!SlotAliases.contains(A))
+      continue;
+    if (isResidentAt(A, V, SlotAliases, Base, C, CA.slotScans()))
       return true;
     for (AllocaInst *Slot : collectSlots(A)) {
-      if (mayBeOverwrittenBefore(Slot, A, Aliases, C, R))
+      if (mayBeOverwrittenBefore(Slot, A, SlotAliases, C, R) ||
+          mayBeReachedWithoutStore(Slot, V, C, R))
         continue;
       for (Value *H : collectHolders(Slot))
         if (hasHolderUseAfter(H, C, R, IncludeC))

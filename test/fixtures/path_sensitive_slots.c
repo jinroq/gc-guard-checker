@@ -322,3 +322,86 @@ bad_slot_address_to_scan_args(int argc, VALUE *argv, const char *fmt)
     rb_ary_new();
     return p[0];
 }
+
+/* As in realpath_rec of CRuby: orig is v only on one path, and Qnil on the
+ * other, where nothing keeps v during the call that may GC and reads through
+ * the pointer it receives (as realpath_rec calls itself with a pointer into
+ * the link). The guard of orig does not keep v there. orig is set to Qnil
+ * before v is made, so the slot is not overwritten after v. Reported. */
+void read_after_gc(const char *p);
+
+long
+bad_guard_of_copy_on_one_path(VALUE obj, int c)
+{
+    VALUE orig = Qnil;
+    VALUE v = rb_obj_as_string(obj);
+    const char *p = RSTRING_PTR(v);
+    if (c) {
+        orig = v;
+        rb_ary_new();
+    }
+    read_after_gc(p);
+    RB_GC_GUARD(orig);
+    return 0;
+}
+
+/* orig is set to v on both paths, so the slot holds v at the call. Not
+ * reported (boundary). */
+long
+ok_guard_of_copy_on_both_paths(VALUE obj, int c)
+{
+    VALUE orig = Qnil;
+    VALUE v = rb_obj_as_string(obj);
+    const char *p = RSTRING_PTR(v);
+    if (c) {
+        orig = v;
+        rb_ary_new();
+    }
+    else {
+        orig = v;
+    }
+    read_after_gc(p);
+    RB_GC_GUARD(orig);
+    return 0;
+}
+
+/* The pointer is passed only on the path where orig is v, which the guard
+ * keeps. Not reported (boundary). */
+long
+ok_guard_of_copy_on_path_with_pointer(VALUE obj, int c)
+{
+    VALUE orig = Qnil;
+    VALUE v = rb_obj_as_string(obj);
+    const char *p = RSTRING_PTR(v);
+    if (c) {
+        orig = v;
+        read_after_gc(p);
+    }
+    RB_GC_GUARD(orig);
+    return 0;
+}
+
+/* As rb_gzwriter_write in CRuby: str is replaced in the loop, and each value
+ * is stored to its slot as it is assigned, while the value read through is a
+ * phi of them, stored nowhere itself. The slot holds the value at the call,
+ * and it is guarded after. Not reported (boundary). */
+int convert_p(void);
+VALUE convert(VALUE str);
+void write_bytes(const char *p, long n);
+
+long
+ok_value_replaced_in_loop_then_guarded(int argc, VALUE *argv)
+{
+    long total = 0;
+    while (argc-- > 0) {
+        VALUE str = *argv++;
+        if (!RB_TYPE_P(str, T_STRING))
+            str = rb_obj_as_string(str);
+        if (convert_p())
+            str = convert(str);
+        write_bytes(RSTRING_PTR(str), RSTRING_LEN(str));
+        total += RSTRING_LEN(str);
+        RB_GC_GUARD(str);
+    }
+    return total;
+}

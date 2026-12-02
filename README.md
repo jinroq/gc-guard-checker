@@ -50,7 +50,12 @@ is not an object in the heap.
   Once the address escapes, the compiler cannot remove or delay stores to the
   slot, so `RB_GC_GUARD` anywhere in the function protects `v` as long as `v`
   is not reassigned and the slot lives. `v` may be in different slots on
-  different paths (`link` and `link_orig` in `realpath_rec` of CRuby).
+  different paths (`link` and `link_orig` in `realpath_rec` of CRuby). A
+  slot assigned `v` on some paths only (`link_orig` is `Qnil` on the others)
+  does not count, nor does one holding a value merging `v` with a constant
+  (`c ? v : Qnil`). For `v` merging values (a phi), the slot counts when
+  each of them is stored there on its path, as when a variable is assigned
+  `str = rb_obj_as_string(str)` and guarded.
 - `v` is kept alive by the callers during the whole call of the function:
   - the receiver and the arguments of a method defined with
     `rb_define_method` and friends, which are on the VM stack during the call

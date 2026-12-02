@@ -45,3 +45,17 @@ VALUE ok_ptr_passed_before_gc(VALUE obj)
     rb_ary_new();
     return LONG2FIX(n);
 }
+
+/* As vm_cref_push in CRuby: the call receives v or NULL, so on the paths where
+ * the pointer into v is passed, the callee receives v itself and keeps it. Not
+ * reported (boundary). */
+void take_basic(struct RBasic *p);
+
+long ok_value_or_null_passed_to_call(VALUE obj, int c)
+{
+    VALUE v = rb_obj_as_string(obj);
+    struct RBasic *p = c ? RBASIC(v) : NULL;
+    long f = p ? (long)p->flags : 0;
+    take_basic(p);
+    return f;
+}

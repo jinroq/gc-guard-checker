@@ -965,3 +965,222 @@ long:
   %l4 = add i64 %l3, 1
   br label %join
 }
+
+; As realpath_rec in CRuby with the two stores to the slot merged into one of
+; a phi: the slot holds Qnil (4) on the path through %other, where nothing
+; keeps v at the GC call, while the slot is guarded after. Reported.
+define i8 @bad_phi_with_constant_stored_then_guarded(i1 %c) {
+entry:
+  %s = alloca i64
+  store i64 4, ptr %s
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %copy, label %other
+copy:
+  br label %join
+other:
+  br label %join
+join:
+  %o = phi i64 [ %v, %copy ], [ 4, %other ]
+  store i64 %o, ptr %s
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+; The same with v on both paths. Not reported (boundary).
+define i8 @ok_phi_without_constant_stored_then_guarded(i1 %c) {
+entry:
+  %s = alloca i64
+  store i64 4, ptr %s
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %copy, label %other
+copy:
+  br label %join
+other:
+  br label %join
+join:
+  %o = phi i64 [ %v, %copy ], [ %v, %other ]
+  store i64 %o, ptr %s
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+; v is loaded from the slot, which holds it from before v is defined, with no
+; store of v after. The slot is guarded after the GC call. Not reported
+; (boundary).
+define i8 @ok_value_loaded_from_guarded_slot() {
+entry:
+  %s = alloca i64
+  %n = call i64 @rb_str_new_cstr(ptr @.str)
+  store i64 %n, ptr %s
+  %v = load i64, ptr %s
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+; v is stored to the slot (set to Qnil before v) on each of two paths, so the
+; slot holds v at the GC call, and is guarded after. Not reported (boundary).
+define i8 @ok_value_stored_on_both_paths_then_guarded(i1 %c) {
+entry:
+  %s = alloca i64
+  store i64 4, ptr %s
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %one, label %two
+one:
+  store i64 %v, ptr %s
+  br label %join
+two:
+  store i64 %v, ptr %s
+  br label %join
+join:
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+; The same with v stored on one path only. Reported.
+define i8 @bad_value_stored_on_one_path_then_guarded(i1 %c) {
+entry:
+  %s = alloca i64
+  store i64 4, ptr %s
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %one, label %two
+one:
+  store i64 %v, ptr %s
+  br label %join
+two:
+  br label %join
+join:
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  ret i8 %ch
+}
+
+; In a loop, v is stored to the slot on each of two paths after it is made,
+; and the slot is guarded after the GC call. The slot holds v at the call.
+; Not reported (boundary).
+define i8 @ok_value_stored_on_both_paths_in_loop(i1 %c, i64 %n) {
+entry:
+  %s = alloca i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %join ]
+  %v = call i64 @rb_str_new_cstr(ptr @.str)
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  br i1 %c, label %one, label %two
+one:
+  store i64 %v, ptr %s
+  br label %join
+two:
+  store i64 %v, ptr %s
+  br label %join
+join:
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %i1 = add i64 %i, 1
+  %done = icmp eq i64 %i1, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i8 %ch
+}
+
+; As ok_value_replaced_in_loop_then_guarded in path_sensitive_slots.c, with
+; the new value stored on each of two paths, which meet in a block before the
+; phi. Each value the phi takes is in the slot at the end of its incoming
+; block. Not reported (boundary).
+declare i64 @rb_obj_as_string(i64)
+
+define i8 @ok_phi_of_values_stored_on_both_paths_in_loop(ptr %argv, i1 %c, i1 %d, i64 %n) {
+entry:
+  %s = alloca i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %join ]
+  %a = load i64, ptr %argv
+  store i64 %a, ptr %s
+  br i1 %c, label %conv, label %join
+conv:
+  %b = call i64 @rb_obj_as_string(i64 %a)
+  br i1 %d, label %one, label %two
+one:
+  store i64 %b, ptr %s
+  br label %mid
+two:
+  store i64 %b, ptr %s
+  br label %mid
+mid:
+  br label %join
+join:
+  %v = phi i64 [ %a, %loop ], [ %b, %mid ]
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %i1 = add i64 %i, 1
+  %done = icmp eq i64 %i1, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i8 %ch
+}
+
+; The same with the new value stored on one of the paths only. Reported.
+define i8 @bad_phi_of_value_stored_on_one_path_in_loop(ptr %argv, i1 %c, i1 %d, i64 %n) {
+entry:
+  %s = alloca i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %join ]
+  %a = load i64, ptr %argv
+  store i64 %a, ptr %s
+  br i1 %c, label %conv, label %join
+conv:
+  %b = call i64 @rb_obj_as_string(i64 %a)
+  br i1 %d, label %one, label %two
+one:
+  store i64 %b, ptr %s
+  br label %mid
+two:
+  br label %mid
+mid:
+  br label %join
+join:
+  %v = phi i64 [ %a, %loop ], [ %b, %mid ]
+  %obj = inttoptr i64 %v to ptr
+  %f = getelementptr i8, ptr %obj, i64 24
+  %ptr = load ptr, ptr %f
+  %a2 = call i64 @rb_ary_new()
+  %ch = load i8, ptr %ptr
+  call void asm sideeffect "", "*m"(ptr elementtype(i64) %s)
+  %i1 = add i64 %i, 1
+  %done = icmp eq i64 %i1, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i8 %ch
+}
