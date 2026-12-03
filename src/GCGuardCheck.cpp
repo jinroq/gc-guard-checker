@@ -262,15 +262,25 @@ bool accessesAtConstantOffsetFrom(const Instruction *I,
   return Aliases.contains(P);
 }
 
-// Returns the name of the base type of the TBAA access tag (base type, access
-// type, offset) if it is a struct
+// Whether the TBAA access tag (base type, access type, offset) of I is of an
+// access as a scalar, not as a field of a struct. A struct type node is {name,
+// (type, offset)...}, and a scalar type node {name, parent, 0} has the same
+// shape as a struct of a single field, but the tag of an access as a scalar
+// has it as both the base type and the access type, while that of a field has
+// the struct as the base type.
+bool isTBAAScalarAccess(const Instruction &I) {
+  MDNode *Tag = I.getMetadata(LLVMContext::MD_tbaa);
+  return Tag && Tag->getNumOperands() >= 3 &&
+         Tag->getOperand(0) == Tag->getOperand(1);
+}
+
+// Returns the name of the base type of the TBAA access tag of I if it is a
+// struct
 std::optional<StringRef> tbaaBaseTypeName(const Instruction &I) {
   MDNode *Tag = I.getMetadata(LLVMContext::MD_tbaa);
-  if (!Tag || Tag->getNumOperands() < 3)
+  if (!Tag || Tag->getNumOperands() < 3 || isTBAAScalarAccess(I))
     return std::nullopt;
   auto *Base = dyn_cast<MDNode>(Tag->getOperand(0));
-  // A scalar type node is {name, parent}; a struct type node is {name, (type,
-  // offset)...}
   if (!Base || Base->getNumOperands() < 3)
     return std::nullopt;
   if (auto *Name = dyn_cast<MDString>(Base->getOperand(0)))
@@ -286,20 +296,24 @@ bool isRubyObjectStruct(StringRef Name) {
   return Names.contains(Name);
 }
 
-// Whether v is used as a Ruby object. A C struct pointer is sometimes passed as
-// a VALUE, so TBAA struct names tell them apart. v is considered not a Ruby
-// object only when it is accessed only as non-Ruby structs; without a clue it
-// is conservatively treated as a Ruby object.
+// Whether v is used as a Ruby object. A C pointer is sometimes passed as a
+// VALUE (a C struct, or an array of arguments to a callback of rb_protect), so
+// TBAA tags tell them apart: a Ruby object is accessed through its struct
+// (RBasic, RString, ...). v is considered not a Ruby object only when it is
+// accessed only as non-Ruby structs or as scalars; without a clue it is
+// conservatively treated as a Ruby object.
 bool isUsedAsRubyObject(const SmallVector<Instruction *, 8> &Accesses) {
-  bool SeenOtherStruct = false;
+  bool SeenOtherAccess = false;
   for (Instruction *I : Accesses) {
     if (auto Name = tbaaBaseTypeName(*I)) {
       if (isRubyObjectStruct(*Name))
         return true;
-      SeenOtherStruct = true;
+      SeenOtherAccess = true;
+    } else if (isTBAAScalarAccess(*I)) {
+      SeenOtherAccess = true;
     }
   }
-  return !SeenOtherStruct;
+  return !SeenOtherAccess;
 }
 
 // Functions whose implementations were checked not to have triggered GC when

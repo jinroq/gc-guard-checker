@@ -83,6 +83,10 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_equal(["bad_typed_data_used_after_gc"], reported_functions("c_pointer_in_value.c"))
   end
 
+  def test_values_accessed_only_as_scalars_are_c_pointers
+    assert_equal(["bad_scalar_and_ruby_object_struct"], reported_functions("tbaa_scalar_access.c"))
+  end
+
   def test_report_includes_source_locations
     report = analyze("ptr_used_after_gc.c").lines.grep(REPORT_RE).first
     assert_match(/ used at \S*ptr_used_after_gc\.c:9 after call to rb_ary_new at \S*ptr_used_after_gc\.c:8 /, report)

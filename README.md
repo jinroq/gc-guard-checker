@@ -139,9 +139,11 @@ A call is considered not to trigger GC when it
   mistaken for the GC's, which only adds reports. A GC built separately
   (modular GC) is called through function pointers, which count anyway.
 
-A `VALUE` that is only accessed as a non-Ruby struct (by its TBAA type) is
-skipped, since callbacks for `rb_rescue` and friends often receive a C pointer
-disguised as a `VALUE`.
+A `VALUE` that is only accessed as a non-Ruby struct or as scalars (by its
+TBAA type) is skipped, since callbacks for `rb_rescue`, `rb_protect` and
+friends often receive a C pointer disguised as a `VALUE` (a struct, or an
+array of arguments), while a Ruby object is accessed through its struct
+(`RBasic`, `RString`, ...).
 
 ## Requirements
 
