@@ -1821,6 +1821,58 @@ public:
     return freshSource(V, Visited, 0);
   }
 
+  // Whether V (a new object), or one of its Aliases, is written to where the
+  // GC finds it on every path from V to C: a global variable, memory the
+  // caller gives (through a pointer argument), or an object not new, by
+  // RB_OBJ_WRITE (a store, with rb_gc_writebarrier after it) or a function
+  // setting it (rb_ivar_set, rb_ary_push, ...). An object not new is one
+  // freshSource does not take as new. A later write over it is not looked
+  // for. C writing it does not count, as it may trigger GC before.
+  bool isWrittenToKeptBefore(Value *V, const SmallPtrSetImpl<Value *> &Aliases,
+                             Instruction *C, const Reachability &R) {
+    auto IsKeptOwner = [&](Value *O) { return !freshSource(O); };
+    // rb_gc_writebarrier(owner, A), which RB_OBJ_WRITE calls after storing A
+    // into owner
+    auto HasWriteBarrier = [&]() {
+      for (Value *A : Aliases)
+        for (User *U : A->users()) {
+          auto *CB = dyn_cast<CallBase>(U);
+          const Function *F = CB ? CB->getCalledFunction() : nullptr;
+          if (F && F->getName() == "rb_gc_writebarrier" &&
+              CB->arg_size() == 2 && CB->getArgOperand(1) == A &&
+              IsKeptOwner(CB->getArgOperand(0)))
+            return true;
+        }
+      return false;
+    };
+    SmallPtrSet<const Instruction *, 4> Writes;
+    for (Value *A : Aliases)
+      for (User *U : A->users()) {
+        if (auto *SI = dyn_cast<StoreInst>(U)) {
+          if (SI->getValueOperand() == A &&
+              (pointsToCallerMemory(SI->getPointerOperand()) ||
+               HasWriteBarrier()))
+            Writes.insert(SI);
+        } else if (auto *CB = dyn_cast<CallBase>(U)) {
+          // As the owner, it is new itself
+          auto Owner = ownerWrittenBy(*CB);
+          if (Owner && (*Owner < 0 || (CB->arg_size() > unsigned(*Owner) &&
+                                       IsKeptOwner(CB->getArgOperand(*Owner)))))
+            Writes.insert(CB);
+        }
+      }
+    if (Writes.empty())
+      return false;
+    // From the definition, or the start of the function for an argument
+    const Instruction *From = dyn_cast<Instruction>(V);
+    if (!From) {
+      From = &C->getFunction()->getEntryBlock().front();
+      if (Writes.contains(From))
+        return true;
+    }
+    return !R.reachesAvoiding(From, C, Writes);
+  }
+
   const Reachability &reachabilityOf(Function &F) {
     auto &Slot = Reach[&F];
     if (!Slot)
@@ -2003,6 +2055,34 @@ private:
                                       "rb_hash_stlike_lookup"};
     const Function *Callee = CB.getCalledFunction();
     return Callee && Names.contains(Callee->getName());
+  }
+
+  // The argument of a function writing the others into it, or -1 for one
+  // registering its argument as marked forever, or std::nullopt
+  static std::optional<int> ownerWrittenBy(const CallBase &CB) {
+    static const StringMap<int> Owners = {
+        {"rb_ivar_set", 0},     {"rb_iv_set", 0},
+        {"rb_hash_aset", 0},    {"rb_ary_push", 0},
+        {"rb_ary_store", 0},    {"rb_const_set", 0},
+        {"rb_gc_register_mark_object", -1},
+        {"rb_vm_register_global_object", -1}};
+    const Function *Callee = CB.getCalledFunction();
+    if (!Callee)
+      return std::nullopt;
+    auto It = Owners.find(Callee->getName());
+    if (It == Owners.end())
+      return std::nullopt;
+    return It->second;
+  }
+
+  // Whether P points into a global variable, or memory the caller gives,
+  // whatever path it takes
+  static bool pointsToCallerMemory(Value *P) {
+    SmallVector<const Value *, 4> Objects;
+    getUnderlyingObjects(P, Objects);
+    return all_of(Objects, [](const Value *O) {
+      return isa<GlobalVariable>(O) || isa<Argument>(O);
+    });
   }
 
   // What a load of the VALUE at the start of a slot may read: the values
@@ -2981,9 +3061,13 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
         CallBase *PassedBy = nullptr;
         if (FreshOnly) {
           auto Fresh = CA.freshSource(V);
-          Reported.insert(V);
-          if (!Fresh)
+          if (!Fresh) {
+            Reported.insert(V);
             break;
+          }
+          if (CA.isWrittenToKeptBefore(V, collectValueAliases(V, &DT, Base), C,
+                                       R))
+            continue;
           PassedBy = *Fresh;
         }
         report(F, V, *C, Confirmed ? *PathUse : **Use, !Confirmed, PassedBy);

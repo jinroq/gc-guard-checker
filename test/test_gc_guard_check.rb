@@ -301,6 +301,20 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  names.(analyze_linked(%w[fresh_allocated.c gc.c], "-gc-guard-check-fresh-only")))
   end
 
+  # A new object written before the call to where the GC finds it (a global
+  # variable, memory the caller gives, an object not new) is kept by that
+  def test_fresh_values_written_to_where_gc_finds_them
+    bad = %w[bad_set_as_ivar_of_given bad_set_as_ivar_of_new_object bad_stored_in_global_on_one_path
+             bad_stored_in_malloced bad_stored_into_with_write_barrier bad_write_barrier_only
+             bad_written_to_field_of_new_object]
+    ok = %w[ok_given_and_stored_in_global ok_made_and_stored_in_global_on_one_path ok_pushed
+            ok_put_as_key ok_put_as_value ok_registered ok_registered_as_global_object
+            ok_set_as_constant ok_set_as_iv ok_set_as_ivar ok_stored_atomically_in_global
+            ok_stored_in_array ok_stored_in_global ok_stored_through_argument ok_written_to_field]
+    assert_equal((bad + ok).sort, reported_functions("fresh_published.c"))
+    assert_equal(bad, reported_functions("fresh_published.c", "-gc-guard-check-fresh-only"))
+  end
+
   def test_fresh_values_with_callers_in_other_files
     assert_equal([], reported_functions("fresh_linked_callee.c", "-gc-guard-check-fresh-only"))
     reports = analyze_linked(%w[fresh_linked_callee.c fresh_linked_caller.c],

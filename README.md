@@ -248,7 +248,21 @@ stack or in the heap by its size, read at an index). A function in the
 module returning what an argument points to returns, through `argv`, an
 object referred to from there, and
 through the address of a local variable, what the variable holds at that
-offset. Callers in
+offset.
+
+A new object written, on every path from where it is made to the call, to
+where the GC finds it is not reported: a global variable (an atomic store
+too), memory the caller gives through a pointer argument, an object not new
+by `RB_OBJ_WRITE` (a store, with `rb_gc_writebarrier` naming the object), or
+by `rb_ivar_set`, `rb_iv_set`, `rb_hash_aset`, `rb_ary_push`, `rb_ary_store`
+and `rb_const_set`, or one registered by `rb_gc_register_mark_object` and
+`rb_vm_register_global_object`. Not looked for are a later write over it, a
+global variable not marked (one not registered), memory the caller gives that
+the GC does not look into (from `malloc`), and a write in another function
+(`setup_const_entry` writing the value `rb_const_set` is given). A write to a
+struct on the stack does not count, its stores not being tracked.
+
+Callers in
 other files are seen when the files are linked into one module: after
 `tool/run-cruby.sh`,
 
