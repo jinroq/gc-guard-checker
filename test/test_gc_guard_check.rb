@@ -343,6 +343,13 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("openssl_calls.c"))
   end
 
+  def test_fields_accessed_at_constant_offsets_from_the_object
+    assert_equal(%w[bad_field_address_passed bad_through_pointer_selected bad_variable_element_read],
+                 reported_functions("field_access.c"))
+    assert_equal(%w[bad_either_field bad_either_field_selected],
+                 reported_functions("field_access_phis.ll"))
+  end
+
   def test_calls_through_encoding_functions
     assert_equal(%w[bad_apply_all_case_fold bad_other_struct],
                  reported_functions("encoding_function_calls.c"))

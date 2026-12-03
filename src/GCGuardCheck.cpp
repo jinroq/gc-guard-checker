@@ -238,6 +238,30 @@ collectDerivedAccesses(const SmallSetVector<Value *, 16> &Derived) {
   return Accesses;
 }
 
+// Whether I loads or stores at a constant offset from an alias of v (a field
+// of the object, or its flags). The address folds into the instruction, which
+// then addresses from the register holding the alias, so v is alive there, as
+// when the alias itself is used (see collectValueAliases): code generation
+// sinks such addresses into the blocks using them. An address at an index not
+// constant may be computed apart from v (strength reduction in a loop), and a
+// call gets only the pointer into the object.
+bool accessesAtConstantOffsetFrom(const Instruction *I,
+                                  const SmallPtrSet<Value *, 8> &Aliases) {
+  const Value *P;
+  if (auto *LI = dyn_cast<LoadInst>(I))
+    P = LI->getPointerOperand();
+  else if (auto *SI = dyn_cast<StoreInst>(I))
+    P = SI->getPointerOperand();
+  else
+    return false;
+  while (auto *GEP = dyn_cast<GEPOperator>(P)) {
+    if (!GEP->hasAllConstantIndices())
+      return false;
+    P = GEP->getPointerOperand();
+  }
+  return Aliases.contains(P);
+}
+
 // Returns the name of the base type of the TBAA access tag (base type, access
 // type, offset) if it is a struct
 std::optional<StringRef> tbaaBaseTypeName(const Instruction &I) {
@@ -3089,6 +3113,11 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
       auto Accesses = collectDerivedAccesses(Derived);
       if (!isUsedAsRubyObject(Accesses))
         continue;
+      // An access at a constant offset from v keeps v alive by itself
+      auto Aliases = collectValueAliases(V, &DT, Base);
+      erase_if(Accesses, [&](Instruction *I) {
+        return accessesAtConstantOffsetFrom(I, Aliases);
+      });
       std::optional<PathConfirmation> PC;
       for (CallBase *C : GCCalls) {
         if (!R.reaches(Base, C) || isConstantAt(V, *C, DT) ||
@@ -3109,7 +3138,7 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
           continue;
         // Drop the report unless it holds on one path
         if (!PC)
-          PC.emplace(V, collectValueAliases(V, &DT, Base), Derived, Accesses);
+          PC.emplace(V, Aliases, Derived, Accesses);
         Instruction *PathUse = nullptr;
         auto Res = PC->confirm(C, PathUse);
         if (Res == PathConfirmation::Result::NotFound)
@@ -3122,8 +3151,7 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
             Reported.insert(V);
             break;
           }
-          if (CA.isWrittenToKeptBefore(V, collectValueAliases(V, &DT, Base), C,
-                                       R))
+          if (CA.isWrittenToKeptBefore(V, Aliases, C, R))
             continue;
           PassedBy = *Fresh;
         }

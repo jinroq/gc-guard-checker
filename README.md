@@ -34,6 +34,15 @@ and `v` is not live at C. An access is a load or store through the pointer, or
 a call that receives the pointer: `rb_str_new(RSTRING_PTR(tmp), len)` is
 reported when `tmp` is dead, since `rb_str_new` allocates before copying.
 
+A load or store at a constant offset from `v`, or from a value with the same
+bits as `v` (see below), does not count: it reads or writes a field of the
+object (`RRATIONAL(x)->num`, `RREGEXP(re)->src`, the flags, ...), and code
+generation folds the offset into the instruction, which then addresses from
+the register holding `v`, so the conservative GC finds `v` there. An offset
+not constant (an element at a variable index) may be computed apart from `v`,
+by strength reduction in a loop, and a call receiving `&RRATIONAL(x)->num`
+gets only a pointer into the object, so these still count.
+
 A call C is not checked where `v` is known to be a constant (Qnil, Qfalse,
 ...), as dominated by the edge on which `v` compares equal to it: a constant
 is not an object in the heap.
