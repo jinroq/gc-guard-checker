@@ -335,6 +335,14 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("gmp_calls.c"))
   end
 
+  def test_openssl_functions_without_callbacks_do_not_trigger_gc
+    assert_equal(%w[bad_bn_check_prime bad_bn_generate_prime bad_bn_is_prime bad_get0_given_to_allocating
+                    bad_no_openssl_prefix
+                    bad_no_underscore_after_prefix bad_openssl_named_with_body bad_pem_read
+                    bad_pkey_keygen bad_ssl_connect bad_verify_cert],
+                 reported_functions("openssl_calls.c"))
+  end
+
   def test_calls_through_encoding_functions
     assert_equal(%w[bad_apply_all_case_fold bad_other_struct],
                  reported_functions("encoding_function_calls.c"))

@@ -189,6 +189,8 @@ private:
       AvoidingCache;
 };
 
+bool returnsMemoryOwnedByArgument(const CallBase &CB);
+
 // Collects the pointers derived from v. Uses an insertion-ordered set so that
 // reports are deterministic.
 SmallSetVector<Value *, 16> collectDerivedPointers(IntToPtrInst *Base) {
@@ -206,6 +208,9 @@ SmallSetVector<Value *, 16> collectDerivedPointers(IntToPtrInst *Base) {
         // A pointer to a buffer owned by the object (heap.ptr, ...)
         if (LI->getType()->isPointerTy())
           Worklist.push_back(LI);
+      } else if (auto *CB = dyn_cast<CallBase>(U);
+                 CB && returnsMemoryOwnedByArgument(*CB)) {
+        Worklist.push_back(CB);
       }
     }
   }
@@ -377,6 +382,53 @@ bool isGMPFunction(StringRef Name) {
          Name.starts_with("__gmpn_");
 }
 
+// Whether the name is of a function of OpenSSL (libcrypto, libssl), by the
+// prefixes of the parts of it used by ruby/openssl
+bool isOpenSSLName(StringRef Name) {
+  static const char *const Prefixes[] = {
+      "BN_",    "ASN1_",   "EVP_",  "SSL_",  "X509", "EC_",  "TS_",  "OBJ_",
+      "PKCS7_", "PKCS12_", "OCSP_", "OSSL_", "DH_",  "RSA_", "DSA_", "BIO_"};
+  return any_of(Prefixes, [&](const char *P) { return Name.starts_with(P); });
+}
+
+// Whether CB returns a pointer into memory its argument owns, without a new
+// reference: a *_get0_* function of OpenSSL (X509_STORE_CTX_get0_chain), by
+// the convention of its names
+bool returnsMemoryOwnedByArgument(const CallBase &CB) {
+  const Function *Callee = CB.getCalledFunction();
+  return Callee && isOpenSSLName(Callee->getName()) &&
+         Callee->getName().contains("_get0_");
+}
+
+// The functions of OpenSSL known not to call back into Ruby. ruby/openssl
+// does not set the memory functions of OpenSSL (CRYPTO_set_mem_functions), so
+// it allocates with malloc, and it registers ex_data indices without
+// callbacks: Ruby code runs only through the callbacks it sets, of the
+// verification (X509_verify_cert, the handshake), the session cache, ALPN,
+// keylog, ... (SSL_connect, SSL_read, ...), the generation of keys
+// (EVP_PKEY_keygen) and the password of PEM (PEM_read_bio_*), or a BN_GENCB
+// given. Taken as not calling them are the accessors (*_get_*, *_get0_*,
+// *_get1_*), the counting of references, copying and comparing (*_up_ref,
+// *_dup, *_cmp), the functions of BN except those taking a BN_GENCB, of
+// ASN1_STRING and of EC_POINT, and the setters of contexts storing what they
+// are given (EVP_PKEY_CTX_set1_*, EVP_PKEY_CTX_add1_*, SSL_CTX_set_*, which
+// set a callback without calling it).
+bool isOpenSSLFunctionWithoutCallback(StringRef Name) {
+  if (!isOpenSSLName(Name))
+    return false;
+  if (Name.starts_with("BN_generate_prime") ||
+      Name.starts_with("BN_is_prime") || Name == "BN_check_prime")
+    return false;
+  return Name.contains("_get_") || Name.contains("_get0_") ||
+         Name.contains("_get1_") || Name.ends_with("_up_ref") ||
+         Name.ends_with("_dup") || Name.ends_with("_cmp") ||
+         Name.starts_with("BN_") || Name.starts_with("ASN1_STRING_") ||
+         Name.starts_with("EC_POINT_") ||
+         Name.starts_with("EVP_PKEY_CTX_set1_") ||
+         Name.starts_with("EVP_PKEY_CTX_add1_") ||
+         Name.starts_with("SSL_CTX_set_");
+}
+
 // Functions checked to return their first argument as is
 bool returnsFirstArgument(const CallBase &CB) {
   static const StringSet<> Names = {
@@ -523,7 +575,9 @@ private:
     if (!Callee)
       return !isEncodingFunctionCall(CB);
     if (isKnownNonGCFunction(Callee->getName()) ||
-        isGMPFunction(Callee->getName()))
+        isGMPFunction(Callee->getName()) ||
+        (!hasKnownBody(*Callee) &&
+         isOpenSSLFunctionWithoutCallback(Callee->getName())))
       return false;
     if (isGCEntryFunction(Callee->getName()) ||
         isInGCFiles(*Callee, GCSourceRoots))
@@ -2871,7 +2925,10 @@ private:
       return carried(S, LI->getPointerOperand());
     }
     if (auto *CB = dyn_cast<CallBase>(X))
-      return returnsFirstArgument(*CB) && carried(S, CB->getArgOperand(0));
+      return (returnsFirstArgument(*CB) && carried(S, CB->getArgOperand(0))) ||
+             (returnsMemoryOwnedByArgument(*CB) &&
+              any_of(CB->args(),
+                     [&](const Use &Arg) { return carried(S, Arg.get()); }));
     if (auto *SI = dyn_cast<SelectInst>(X))
       return carried(S, SI->getTrueValue()) ||
              carried(S, SI->getFalseValue());

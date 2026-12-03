@@ -22,7 +22,10 @@ use(p[0]);                  /* ... so p may point to freed memory */
 The pass runs on optimized LLVM IR (`clang -O2`). For each `VALUE` `v` that is
 converted to a pointer (`inttoptr`), it collects the pointers derived from it
 (through GEPs, phis, selects and loads of pointers, which covers
-`RSTRING_PTR`, `RARRAY_CONST_PTR`, `RTYPEDDATA_GET_DATA`, ...). It reports `v`
+`RSTRING_PTR`, `RARRAY_CONST_PTR`, `RTYPEDDATA_GET_DATA`, ..., and the
+`*_get0_*` functions of OpenSSL, which return a pointer into what their
+argument points to without a new reference, as `X509_STORE_CTX_get0_chain`).
+It reports `v`
 when there is a path
 
     derived pointer is taken -> call that may trigger GC (C) -> access through the pointer
@@ -98,7 +101,17 @@ A call is considered not to trigger GC when it
   receives,
 - is a function of GMP's integer, rational or low-level layers
   (`__gmpz_*`, `__gmpq_*`, `__gmpn_*`), which allocate with `malloc` as CRuby
-  does not set GMP's memory functions, or
+  does not set GMP's memory functions,
+- is a function of OpenSSL known not to call back into Ruby (see
+  `isOpenSSLFunctionWithoutCallback`): ruby/openssl does not set OpenSSL's
+  memory functions and registers `ex_data` without callbacks, so Ruby code
+  runs only through the callbacks it sets (verification, the handshake, the
+  session cache, the generation of keys, the password of PEM, ...). Taken as
+  not calling them are the accessors (`*_get_*`, `*_get0_*`, `*_get1_*`),
+  `*_up_ref`, `*_dup`, `*_cmp`, the functions of `BN` except those taking a
+  `BN_GENCB`, of `ASN1_STRING` and of `EC_POINT`, and the setters
+  `EVP_PKEY_CTX_set1_*`, `EVP_PKEY_CTX_add1_*` and `SSL_CTX_set_*` (setting a
+  callback does not call it), or
 - calls a function defined in the module (not a weak definition) whose body
   does not trigger GC by these rules, through the functions it calls in turn
   (see `GCEffects`). GC only on the paths of the callee that raise and never
