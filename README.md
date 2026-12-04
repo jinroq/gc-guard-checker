@@ -285,6 +285,12 @@ global variable not marked (one not registered), memory the caller gives that
 the GC does not look into (from `malloc`), and a write in another function
 (`setup_const_entry` writing the value `rb_const_set` is given). A write to a
 struct on the stack does not count, its stores not being tracked.
+A new object written so before a function in the module returns it, or
+before it is merged in a phi with other values, on the path it comes from,
+is not taken as new from there (as `power_cache_get_power` puts a new
+`Bignum` in its cache and registers it, or returns one put there first). In
+a function followed from its caller, memory an argument points to does not
+count, as it may be the caller's stack.
 
 Callers in
 other files are seen when the files are linked into one module: after

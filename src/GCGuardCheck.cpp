@@ -29,6 +29,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
@@ -1919,9 +1920,15 @@ public:
   // RB_OBJ_WRITE (a store, with rb_gc_writebarrier after it) or a function
   // setting it (rb_ivar_set, rb_ary_push, ...). An object not new is one
   // freshSource does not take as new. A later write over it is not looked
-  // for. C writing it does not count, as it may trigger GC before.
+  // for. C writing it does not count, as it may trigger GC before. Without
+  // ArgumentsKept, memory an argument points to does not count: in a function
+  // followed from its caller, it may be the caller's stack.
   bool isWrittenToKeptBefore(Value *V, const SmallPtrSetImpl<Value *> &Aliases,
-                             Instruction *C, const Reachability &R) {
+                             Instruction *C, const Reachability &R,
+                             bool ArgumentsKept = true) {
+    // freshSource, judging the owners, does not look for writes in turn (see
+    // isWrittenBeforeLeaving)
+    SaveAndRestore InCheck(CheckingWrites, true);
     auto IsKeptOwner = [&](Value *O) { return !freshSource(O); };
     // rb_gc_writebarrier(owner, A), which RB_OBJ_WRITE calls after storing A
     // into owner
@@ -1942,7 +1949,7 @@ public:
       for (User *U : A->users()) {
         if (auto *SI = dyn_cast<StoreInst>(U)) {
           if (SI->getValueOperand() == A &&
-              (pointsToCallerMemory(SI->getPointerOperand()) ||
+              (pointsToCallerMemory(SI->getPointerOperand(), ArgumentsKept) ||
                HasWriteBarrier()))
             Writes.insert(SI);
         } else if (auto *CB = dyn_cast<CallBase>(U)) {
@@ -2169,11 +2176,11 @@ private:
 
   // Whether P points into a global variable, or memory the caller gives,
   // whatever path it takes
-  static bool pointsToCallerMemory(Value *P) {
+  static bool pointsToCallerMemory(Value *P, bool ArgumentsKept) {
     SmallVector<const Value *, 4> Objects;
     getUnderlyingObjects(P, Objects);
-    return all_of(Objects, [](const Value *O) {
-      return isa<GlobalVariable>(O) || isa<Argument>(O);
+    return all_of(Objects, [&](const Value *O) {
+      return isa<GlobalVariable>(O) || (ArgumentsKept && isa<Argument>(O));
     });
   }
 
@@ -2348,9 +2355,12 @@ private:
       return freshReturnedBy(*CB, *F, Visited, Depth);
     }
     SmallVector<Value *, 4> Sources;
-    if (auto *PN = dyn_cast<PHINode>(V))
-      Sources.append(PN->incoming_values().begin(), PN->incoming_values().end());
-    else if (auto *SI = dyn_cast<SelectInst>(V))
+    if (auto *PN = dyn_cast<PHINode>(V)) {
+      for (unsigned I = 0; I < PN->getNumIncomingValues(); ++I)
+        if (!isWrittenBeforeLeaving(PN->getIncomingValue(I),
+                                    PN->getIncomingBlock(I)->getTerminator()))
+          Sources.push_back(PN->getIncomingValue(I));
+    } else if (auto *SI = dyn_cast<SelectInst>(V))
       Sources.append({SI->getTrueValue(), SI->getFalseValue()});
     else if (auto *CI = dyn_cast<CastInst>(V))
       Sources.push_back(CI->getOperand(0));
@@ -2438,6 +2448,7 @@ private:
     for (BasicBlock &BB : F) {
       auto *RI = dyn_cast<ReturnInst>(BB.getTerminator());
       if (RI && RI->getReturnValue() &&
+          !isWrittenBeforeLeaving(RI->getReturnValue(), RI) &&
           (Result = freshSource(RI->getReturnValue(), Inside, Depth + 1)))
         break;
     }
@@ -2446,6 +2457,23 @@ private:
       Result = nullptr;
     DepthExceeded = OuterExceeded;
     return Result;
+  }
+
+  // Whether V is written to where the GC finds it on every path from V to
+  // Exit, the return of the function or the end of a block V flows from into
+  // a phi, so that it is not new when it leaves there (as a new object put in
+  // a cache and registered before it is returned). Inside isWrittenToKeptBefore
+  // this is not looked for, so that judging the owners does not recur: V is
+  // then taken as not written.
+  bool isWrittenBeforeLeaving(Value *V, Instruction *Exit) {
+    if (CheckingWrites || isa<Constant>(V))
+      return false;
+    Function &F = *Exit->getFunction();
+    bool FollowedFromCaller = any_of(
+        Followed, [&](CallBase *CB) { return CB->getCalledFunction() == &F; });
+    SmallPtrSet<Value *, 1> Aliases{V};
+    return isWrittenToKeptBefore(V, Aliases, Exit, reachabilityOf(F),
+                                 !FollowedFromCaller);
   }
 
   bool isKeptAcrossCall(Value *Arg, CallBase *CB) {
@@ -2613,6 +2641,8 @@ private:
   SmallVector<CallBase *, 4> Followed;
   // Whether freshSource stopped at its depth limit since this was cleared
   bool DepthExceeded = false;
+  // Whether isWrittenToKeptBefore is running (see isWrittenBeforeLeaving)
+  bool CheckingWrites = false;
   // The phis and selects of addresses being followed by each address in
   // freshFromMemory
   SmallPtrSet<Value *, 4> SplitAddresses;

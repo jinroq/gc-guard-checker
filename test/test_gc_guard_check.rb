@@ -319,6 +319,17 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_equal(bad, reported_functions("fresh_published.c", "-gc-guard-check-fresh-only"))
   end
 
+  # The same before a function returns it, or before it is merged with a
+  # value not new, on the path it comes from
+  def test_fresh_values_written_before_returned_or_merged
+    bad = %w[bad_returned_registered_on_one_path bad_returned_registered_or_new
+             bad_returned_set_as_ivar_of_new_object bad_set_as_ivar_of_previous_in_loop]
+    ok = %w[ok_registered_before_merged ok_returned_cached_or_new_registered
+            ok_returned_registered ok_returned_stored_in_global]
+    assert_equal((bad + ok).sort, reported_functions("fresh_returned_written.c"))
+    assert_equal(bad, reported_functions("fresh_returned_written.c", "-gc-guard-check-fresh-only"))
+  end
+
   def test_fresh_values_with_callers_in_other_files
     assert_equal([], reported_functions("fresh_linked_callee.c", "-gc-guard-check-fresh-only"))
     reports = analyze_linked(%w[fresh_linked_callee.c fresh_linked_caller.c],

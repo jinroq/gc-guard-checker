@@ -358,16 +358,17 @@ bad_nested_getters_beyond_limit(struct holder *h, int c)
     return p[0];
 }
 
-VALUE g_sink;
+VALUE *g_sink;
 
 /* Calls itself given a new string, which it may return, or returns a field
- * of a global struct (the store after the call keeps it a call) */
+ * of a global struct (the store after the call, to where the GC does not
+ * look, keeps it a call) */
 static VALUE __attribute__((noinline))
 recursive_given_new(VALUE x, int n)
 {
     if (n > 0) {
         VALUE r = recursive_given_new(rb_str_new_cstr("x"), n - 3);
-        g_sink = r;
+        *g_sink = r;
         return r;
     }
     if (n < -1)
