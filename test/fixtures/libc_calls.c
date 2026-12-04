@@ -22,3 +22,22 @@ VALUE bad_libc_call_with_callback(VALUE str, void *base, size_t n)
     qsort(base, n, 1, compare_with_gc);
     return INT2FIX(p[0]);
 }
+
+/* The callback given as a variable, not as a function. Reported (edge). */
+VALUE bad_libc_call_with_callback_variable(VALUE str, void *base, size_t n,
+                                           int (*compare)(const void *, const void *))
+{
+    const char *p = RSTRING_PTR(str);
+    qsort(base, n, 1, compare);
+    return INT2FIX(p[0]);
+}
+
+/* atexit only registers the callback, and calls nothing. Not reported. */
+void exit_hook(void);
+
+VALUE ok_libc_call_registering_callback(VALUE str)
+{
+    const char *p = RSTRING_PTR(str);
+    atexit(exit_hook);
+    return INT2FIX(p[0]);
+}

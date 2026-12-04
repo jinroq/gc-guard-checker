@@ -103,8 +103,9 @@ where the call receives `""` rather than a pointer into `v`.
 A call is considered not to trigger GC when it
 
 - only reads memory (from LLVM's memory attributes),
-- is a library function known to LLVM (`fstat`, `memcpy`, `malloc`, ...) and
-  receives no function pointer (unlike `qsort`), or
+- is a library function known to LLVM (`fstat`, `memcpy`, `malloc`, ...)
+  other than `qsort`, which calls the function it is given (`atexit` only
+  registers it), or
 - is in a short list of functions whose implementations were checked not to GC
   when they return: CRuby functions (`rb_gc_writebarrier`,
   `rb_io_check_closed`, `rb_bug`, ...), system calls that LLVM does not know

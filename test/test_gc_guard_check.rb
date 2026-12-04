@@ -129,7 +129,8 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   def test_libc_calls_do_not_trigger_gc_unless_given_callback
-    assert_equal(["bad_libc_call_with_callback"], reported_functions("libc_calls.c"))
+    assert_equal(%w[bad_libc_call_with_callback bad_libc_call_with_callback_variable],
+                 reported_functions("libc_calls.c"))
   end
 
   def test_library_calls_unknown_to_llvm

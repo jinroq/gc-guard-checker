@@ -478,16 +478,14 @@ bool returnsFirstArgument(const CallBase &CB) {
 }
 
 // Library functions known to LLVM, such as libc's, never call back into Ruby,
-// so they do not trigger GC. A call passing a function pointer, like qsort, may
-// trigger GC through the callback, though.
-bool isLibraryCallWithoutCallback(const CallBase &CB, const Function &Callee,
+// so they do not trigger GC, except qsort, which calls the function it is
+// given (a function or a variable). Of the others taking a function, atexit
+// and __cxa_atexit only register it. (A stream of fopencookie, calling its
+// functions from stdio, is not looked for.)
+bool isLibraryCallWithoutCallback(const Function &Callee,
                                   const TargetLibraryInfo &TLI) {
   LibFunc LF;
-  if (!TLI.getLibFunc(Callee, LF) || !TLI.has(LF))
-    return false;
-  return none_of(CB.args(), [](const Use &Arg) {
-    return isa<Function>(Arg->stripPointerCasts());
-  });
+  return TLI.getLibFunc(Callee, LF) && TLI.has(LF) && LF != LibFunc_qsort;
 }
 
 // The entry points of the GC implementation (gc/gc_impl.h) that may run GC.
@@ -625,7 +623,7 @@ private:
       return (AtAll ? MayGCAtAll : MayGCOnReturn).contains(Callee);
     auto &TLI = FAM.getResult<TargetLibraryAnalysis>(
         const_cast<Function &>(*CB.getFunction()));
-    return !isLibraryCallWithoutCallback(CB, *Callee, TLI);
+    return !isLibraryCallWithoutCallback(*Callee, TLI);
   }
 
   // Whether CB makes its function trigger GC: before it returns normally, or
