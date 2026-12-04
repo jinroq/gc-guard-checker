@@ -775,7 +775,9 @@ SmallPtrSet<Value *, 8> collectValueAliases(Value *V,
     Value *A = Worklist.pop_back_val();
     if (!Aliases.insert(A).second)
       continue;
-    if (auto *CB = dyn_cast<CallBase>(A); CB && returnsFirstArgument(*CB))
+    // A constant given is not an object (and has no uses to follow)
+    if (auto *CB = dyn_cast<CallBase>(A); CB && returnsFirstArgument(*CB) &&
+                                          !isa<Constant>(CB->getArgOperand(0)))
       Worklist.push_back(CB->getArgOperand(0));
     if (auto *PN = dyn_cast<PHINode>(A))
       for (PHINode &Twin : PN->getParent()->phis())
@@ -2902,7 +2904,9 @@ public:
     for (Value *X = V;;) {
       Chain.push_back(X);
       auto *CB = dyn_cast<CallBase>(X);
-      if (!CB || !returnsFirstArgument(*CB))
+      // A constant given is not an object, made on no path
+      if (!CB || !returnsFirstArgument(*CB) ||
+          isa<Constant>(CB->getArgOperand(0)))
         break;
       if (Chain.size() >= MaxOrigins) {
         Overflow = true;

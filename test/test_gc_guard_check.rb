@@ -173,6 +173,10 @@ class TestGCGuardCheck < Test::Unit::TestCase
     assert_equal(["bad_constant_expression_value"], reported_functions("constant_value.ll"))
   end
 
+  def test_constant_given_to_function_returning_first_argument
+    assert_equal(["bad_taint_check_of_constant"], reported_functions("returned_first_argument_constant.c"))
+  end
+
   def test_gc_call_before_value_defined
     assert_equal([], reported_functions("call_before_value.ll"))
   end
