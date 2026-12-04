@@ -286,8 +286,13 @@ by `rb_ivar_set`, `rb_iv_set`, `rb_hash_aset`, `rb_ary_push`, `rb_ary_store`
 and `rb_const_set`, or one registered by `rb_gc_register_mark_object` and
 `rb_vm_register_global_object`. Not looked for are a later write over it, a
 global variable not marked (one not registered), memory the caller gives that
-the GC does not look into (from `malloc`), and a write in another function
-(`setup_const_entry` writing the value `rb_const_set` is given). A write to a
+the GC does not look into (from `malloc`), and a write in a function not in
+the module, other than those named. A function in the module given the
+object writes it if it does so on every path to its return, as
+`pinned_list_store` writes the object `ibf_load_object` loads into the list
+of the load by `RB_OBJ_WRITE`; in it, memory an argument points to does not
+count, the owners are judged as what the call passes, and a call back to a
+function being looked at (recursion) is not taken to write. A write to a
 struct on the stack does not count, its stores not being tracked.
 A new object written so before a function in the module returns it, or
 before it is merged in a phi with other values, on the path it comes from,

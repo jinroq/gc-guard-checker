@@ -327,6 +327,19 @@ class TestGCGuardCheck < Test::Unit::TestCase
 
   # The same before a function returns it, or before it is merged with a
   # value not new, on the path it comes from
+  def test_fresh_values_written_by_callees
+    bad = %w[bad_written_by_callee_on_one_path bad_written_by_recursive_callee bad_written_into_new_list_by_callee
+             bad_written_through_argument_by_callee]
+    ok = %w[ok_written_by_callee_of_callee ok_written_into_list_by_callee
+            ok_written_to_global_by_callee]
+    assert_equal((bad + ok).sort, reported_functions("fresh_written_by_callee.c"))
+    assert_equal(bad, reported_functions("fresh_written_by_callee.c", "-gc-guard-check-fresh-only"))
+    assert_equal(%w[bad_written_before_one_return ok_written_before_both_returns],
+                 reported_functions("fresh_written_by_callee_returns.ll"))
+    assert_equal(%w[bad_written_before_one_return],
+                 reported_functions("fresh_written_by_callee_returns.ll", "-gc-guard-check-fresh-only"))
+  end
+
   def test_fresh_values_written_before_returned_or_merged
     bad = %w[bad_returned_registered_on_one_path bad_returned_registered_or_new
              bad_returned_set_as_ivar_of_new_object bad_set_as_ivar_of_previous_in_loop]

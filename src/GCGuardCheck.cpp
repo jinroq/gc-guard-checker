@@ -1979,6 +1979,10 @@ public:
           if (Owner && (*Owner < 0 || (CB->arg_size() > unsigned(*Owner) &&
                                        IsKeptOwner(CB->getArgOperand(*Owner)))))
             Writes.insert(CB);
+          for (Use &Arg : CB->args())
+            if (Arg.get() == A &&
+                writesArgumentToKept(*CB, CB->getArgOperandNo(&Arg)))
+              Writes.insert(CB);
         }
       }
     if (Writes.empty())
@@ -1991,6 +1995,43 @@ public:
         return true;
     }
     return !R.reachesAvoiding(From, C, Writes);
+  }
+
+  // Whether the function CB calls, defined here, writes its argument ArgNo
+  // to where the GC finds it on every path to its return (as
+  // pinned_list_store, by RB_OBJ_WRITE), memory its arguments point to not
+  // counting, as it may be the stack of the caller. The owners are judged as
+  // what CB passes, the call being followed (see freshReturnedBy). A call
+  // back to a function being looked at is not taken to write. The result is
+  // kept for the calls looked at with no call being followed, as it depends
+  // on them.
+  bool writesArgumentToKept(CallBase &CB, unsigned ArgNo) {
+    Function *F = CB.getCalledFunction();
+    if (!F || !hasKnownBody(*F) || ArgNo >= F->arg_size())
+      return false;
+    bool Outermost = Followed.empty();
+    if (Outermost)
+      if (auto It = WritesArgument.find({&CB, ArgNo}); It != WritesArgument.end())
+        return It->second;
+    if (!WritingArgument.insert({F, ArgNo}).second)
+      return false;
+    SaveAndRestore OuterExceeded(DepthExceeded, false);
+    Followed.push_back(&CB);
+    Argument *A = F->getArg(ArgNo);
+    SmallPtrSet<Value *, 1> Aliases{A};
+    const Reachability &R = reachabilityOf(*F);
+    bool Result = false;
+    for (BasicBlock &BB : *F)
+      if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
+        Result = isWrittenToKeptBefore(A, Aliases, RI, R, false);
+        if (!Result)
+          break;
+      }
+    Followed.pop_back();
+    WritingArgument.erase({F, ArgNo});
+    if (Outermost)
+      WritesArgument[{&CB, ArgNo}] = Result;
+    return Result;
   }
 
   const Reachability &reachabilityOf(Function &F) {
@@ -2664,6 +2705,11 @@ private:
   bool DepthExceeded = false;
   // Whether isWrittenToKeptBefore is running (see isWrittenBeforeLeaving)
   bool CheckingWrites = false;
+  // Whether each call's callee writes each argument to where the GC finds
+  // it (see writesArgumentToKept), and the functions and arguments being
+  // looked at
+  DenseMap<std::pair<CallBase *, unsigned>, bool> WritesArgument;
+  DenseSet<std::pair<Function *, unsigned>> WritingArgument;
   // The phis and selects of addresses being followed by each address in
   // freshFromMemory
   SmallPtrSet<Value *, 4> SplitAddresses;
