@@ -269,9 +269,9 @@ followed), and the lookups of tables (`st_lookup`, `rb_id_table_lookup`,
 `rb_hash_stlike_lookup`), which write a value found in the table. (A table
 whose values are not marked, as a weak one, is not told apart.) Elsewhere in
 it (an element of an array, a field of a struct), whose
-stores are not tracked, it may be a new object; such a value kept by the
-struct on the stack is reported too (`opt->src.enc.name` in
-`ruby_process_options`). An address chosen by a phi or a select is followed
+stores are not tracked, it may be a new object, which is not reported while
+the variable keeps it (`opt->src.enc.name` in `ruby_process_options`, see How
+it works). An address chosen by a phi or a select is followed
 by each of its choices, at the offset from each; a choice that is a local
 variable read at an offset not known (an index not constant, or an address
 moved around a loop) may hold a new object (the buffer of `ALLOCV_N`, on the
@@ -315,6 +315,13 @@ tool/run-cruby-linked.sh out
 links the IR of the CRuby core (not the extensions) and writes the reports
 in this mode to `out/core-fresh.txt`.
 
+To measure the modes, the guards added by 33 past fixes of missing
+`RB_GC_GUARD` were removed from CRuby (ab4a5d7059), and the checker run on
+the core and the extensions. In this mode (linked), it reports 71 values, 49
+of them at the sites of those fixes, and finds 32 of the 33: the one missed,
+`source` in `pm_parse_string`, is kept by every caller now. By default, it
+reports 440 values linked, or 482 file by file, and finds all of them.
+
 ## Triaging reports
 
 Most reports are not bugs, so it pays to start from the shapes that turned
@@ -355,9 +362,20 @@ the stack below the stack pointer, which may make the bug show up.
 ## Limitations
 
 Reports are candidates to be checked by reading the code, not confirmed bugs.
-When the analysis cannot tell, it errs on the side of reporting: a false
-report costs some reading, while a missed one leaves a bug. The known cases
-of each kind are listed below.
+By default, when the analysis cannot tell, it errs on the side of reporting:
+a false report costs some reading, while a missed one leaves a bug. With
+`-gc-guard-check-fresh-only`, it reports only the values that may be new
+objects, missing those referred to from elsewhere that are not kept there
+(see "Reporting only new objects"). The known cases of each kind are listed
+below.
+
+The target is an object that GC may free while a pointer into it is used.
+An object kept alive but moved by compaction leaves a pointer into its body
+dangling too (the bytes of an embedded string, a `TypedData` embedded in the
+object). Such a pointer is reported by default only when `v` itself is not
+kept, and is not looked for in particular: with
+`-gc-guard-check-fresh-only`, an object held by another one is not
+reported.
 
 It analyzes the IR from `clang -O2`, while CRuby is usually built with `-O3`,
 often with GCC. Register allocation and stack slot reuse are not modeled; a
