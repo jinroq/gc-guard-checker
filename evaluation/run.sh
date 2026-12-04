@@ -83,7 +83,10 @@ done
 : >"$OUT/ext-normal.txt"
 : >"$OUT/ext-fresh.txt"
 for group in $(cut -d' ' -f1 "$OUT/ext-groups.txt" | LC_ALL=C sort -u); do
-    bc=$OUT/ext-linked/$(echo "$group" | tr / _).bc
+    # Kept in the directories of the groups, so that ext/a_b and ext/a/b do
+    # not meet
+    bc=$OUT/ext-linked/$group.bc
+    mkdir -p "$(dirname "$bc")"
     # shellcheck disable=SC2046
     if ! "$LLVM_BIN/llvm-link" $(awk -v g="$group" '$1 == g { print $2 }' "$OUT/ext-groups.txt") \
         -o "$bc" 2>"$bc.linkerr"; then

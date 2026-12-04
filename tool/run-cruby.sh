@@ -48,7 +48,8 @@ export LLVM_BIN PLUGIN OUT
 rm -f "$OUT"/*.ll "$OUT"/*.txt "$OUT"/*.failed "$OUT"/*.uncompiled
 tab=$(printf '\t')
 
-# Jobs, one per line: NAME<TAB>DIR<TAB>SOURCE<TAB>FLAGS
+# Jobs, one per line: NAME<TAB>DIR<TAB>SOURCE<TAB>FLAGS. NAME is the path
+# with / turned into _, written to $OUT/NAME.*.
 {
     # Core sources
     core_flags=$(make_var "$BUILD" 'XCFLAGS) $(CPPFLAGS')
@@ -77,7 +78,20 @@ tab=$(printf '\t')
             done
         done
     fi
-} | xargs -d '\n' -P "$JOBS" -n 1 "$ROOT/tool/analyze-one.sh" ||
+} >"$OUT/jobs.list"
+
+# Sources whose paths differ only in / and _ (ext/a_b/c.c and ext/a/b_c.c)
+# would write the same files
+same_names=$(cut -f1 "$OUT/jobs.list" | LC_ALL=C sort | uniq -d)
+if [ -n "$same_names" ]; then
+    echo "error: sources given the same output names (from paths differing only in / and _):" >&2
+    for name in $same_names; do
+        awk -F "$tab" -v n="$name" '$1 == n { print "  " $3 }' "$OUT/jobs.list" >&2
+    done
+    exit 1
+fi
+
+xargs -d '\n' -P "$JOBS" -n 1 "$ROOT/tool/analyze-one.sh" <"$OUT/jobs.list" ||
     # analyze-one.sh itself records failures to compile or analyze, so this
     # is an unexpected failure of a worker
     worker_failed=1
