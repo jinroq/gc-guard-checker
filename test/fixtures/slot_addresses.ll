@@ -409,7 +409,8 @@ entry:
 }
 
 ; v is read from a slot holding a new string through a chain of twelve
-; GEPs, more than LLVM looks through by default (10). Reported, also with
+; GEPs, more than LLVM looks through by default (10), and the slot is written
+; after, so that it does not keep v. Reported, also with
 ; -gc-guard-check-fresh-only.
 define i8 @bad_load_through_long_chain_to_slot() {
 entry:
@@ -431,6 +432,7 @@ entry:
   %g11 = getelementptr i8, ptr %g10, i64 8
   %g12 = getelementptr i8, ptr %g11, i64 8
   %v = load i64, ptr %g12
+  store i64 0, ptr %a
   %obj = inttoptr i64 %v to ptr
   %f = getelementptr i8, ptr %obj, i64 24
   %ptr = load ptr, ptr %f

@@ -154,6 +154,12 @@ class TestGCGuardCheck < Test::Unit::TestCase
                  reported_functions("loaded_from_escaped_slot.c"))
   end
 
+  def test_value_loaded_from_struct_on_stack
+    assert_equal(%w[bad_field_overwritten bad_other_field_written bad_struct_given_to_call
+                    bad_struct_lifetime_ended],
+                 reported_functions("loaded_from_struct_on_stack.c"))
+  end
+
   def test_slots_and_pointers_on_the_same_path
     assert_equal(["bad_call_receiving_last_byte_of_value", "bad_guard_of_copy_on_one_path",
                   "bad_interior_pointer_in_escaped_slot",

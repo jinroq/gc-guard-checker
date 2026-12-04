@@ -67,7 +67,11 @@ is not an object in the heap.
   does not count, nor does one holding a value merging `v` with a constant
   (`c ? v : Qnil`). For `v` merging values (a phi), the slot counts when
   each of them is stored there on its path, as when a variable is assigned
-  `str = rb_obj_as_string(str)` and guarded.
+  `str = rb_obj_as_string(str)` and guarded. `v` loaded from a field or an
+  element of such a slot (a struct or an array on the stack, as
+  `opt->ext.enc.name` in `ruby_process_options`) is there when loaded, and
+  stays there until any part of the slot is written, a call it is given to
+  returns, or its lifetime ends.
 - `v` is kept alive by the callers during the whole call of the function:
   - the receiver and the arguments of a method defined with
     `rb_define_method` and friends, which are on the VM stack during the call

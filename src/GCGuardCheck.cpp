@@ -1531,6 +1531,13 @@ SmallVector<CallBase *, 4> callsWritingTo(AllocaInst *Slot) {
   return SmallVector<CallBase *, 4>(Calls.begin(), Calls.end());
 }
 
+// The pointer P is computed from by GEPs, at any indices
+Value *stripGEPs(Value *P) {
+  while (auto *GEP = dyn_cast<GEPOperator>(P))
+    P = GEP->getPointerOperand();
+  return P;
+}
+
 // Whether v is in one of the stack slots holding it whenever C is executed
 // after v is defined. For a slot whose address has escaped, the compiler must
 // assume that later calls may read it, so it cannot remove or delay stores to
@@ -1596,12 +1603,18 @@ SlotScan scanSlots(Value *A, const SmallPtrSet<Value *, 8> &Aliases) {
     if (auto Index = IndexOf(Slot))
       Effects[SI] = {Kind::Put, *Index};
   }
+  // Loaded from a slot, or from a field or an element of one (a struct or an
+  // array on the stack), which a store to any part of the slot takes
   uint64_t Initial = 0;
+  std::optional<unsigned> LoadedPart;
   if (auto *LI = dyn_cast<LoadInst>(A))
-    if (auto *Slot = dyn_cast<AllocaInst>(LI->getPointerOperand());
+    if (auto *Slot = dyn_cast<AllocaInst>(stripGEPs(LI->getPointerOperand()));
         Slot && isInMemory(Slot))
-      if (auto Index = IndexOf(Slot))
+      if (auto Index = IndexOf(Slot)) {
         Initial = uint64_t(1) << *Index;
+        if (LI->getPointerOperand() != Slot)
+          LoadedPart = *Index;
+      }
   // Copies from the slots found so far, which may find more slots
   unsigned Copies = 0;
   for (unsigned I = 0; I < Slots.size(); ++I)
@@ -1646,6 +1659,14 @@ SlotScan scanSlots(Value *A, const SmallPtrSet<Value *, 8> &Aliases) {
     for (CallBase *CB : callsWritingTo(Slots[I]))
       CallTakes[CB] |= uint64_t(1) << I;
   }
+  // For a value loaded from a part of a slot, a store to any part takes it
+  if (LoadedPart)
+    for (Instruction *Addr : collectSlotUses(Slots[*LoadedPart]).Addresses)
+      for (User *U : Addr->users())
+        if (auto *SI = dyn_cast<StoreInst>(U);
+            SI && SI->getPointerOperand() == Addr && !Effects.count(SI) &&
+            !Aliases.contains(SI->getValueOperand()))
+          Effects[SI] = {Kind::Take, *LoadedPart};
 
   auto *Def = dyn_cast<Instruction>(A);
   SmallVector<std::pair<const BasicBlock *, uint64_t>, 32> Worklist;
