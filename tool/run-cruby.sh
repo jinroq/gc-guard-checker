@@ -43,7 +43,9 @@ SRCDIR=$(make_var "$BUILD" srcdir)
 case $SRCDIR in /*) ;; *) SRCDIR=$BUILD/$SRCDIR ;; esac
 export LLVM_BIN PLUGIN OUT
 
-rm -f "$OUT"/*.txt "$OUT"/*.failed "$OUT"/*.uncompiled
+# The IR too, so that run-cruby-linked.sh does not link files left by an
+# earlier run (of another build)
+rm -f "$OUT"/*.ll "$OUT"/*.txt "$OUT"/*.failed "$OUT"/*.uncompiled
 tab=$(printf '\t')
 
 # Jobs, one per line: NAME<TAB>DIR<TAB>SOURCE<TAB>FLAGS
