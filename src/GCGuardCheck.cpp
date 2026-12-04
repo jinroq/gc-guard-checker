@@ -486,7 +486,10 @@ bool returnsFirstArgument(const CallBase &CB) {
 // so they do not trigger GC, except qsort, which calls the function it is
 // given (a function or a variable). Of the others taking a function, atexit
 // and __cxa_atexit only register it. (A stream of fopencookie, calling its
-// functions from stdio, is not looked for.)
+// functions from stdio, is not looked for.) This holds for the functions
+// LLVM 21 knows (TargetLibraryInfo.def): when moving to another LLVM, check
+// whether it knows more functions calling one given (bsearch, ...), which
+// would otherwise be taken not to trigger GC.
 bool isLibraryCallWithoutCallback(const Function &Callee,
                                   const TargetLibraryInfo &TLI) {
   LibFunc LF;
