@@ -1,0 +1,21 @@
+# function	label	category	note
+io_write	contrived	E	tmp from #to_io may be a new IO; fptr used after GC
+io_writev	contrived	E	same
+iseqw_check	fp	H-owner	iseq is held by the method; wrapper is new
+rb_enc_get_index	fp	H-owner	rb_encoding is in the encoding table (x2)
+rb_execarg_init	unclear	C-local	ALLOCV buffer (added on purpose in 8e55934)
+rb_io_init_copy	fp	B-getter	rb_io_get_io of an IO returns it
+rb_io_reopen	unclear	E	rb_io_get_io(fname) via #to_io
+rb_ivar_lookup	fp	B-getter	same
+rb_method_compose_to_right	fp	D-constptr	procs[] passed by const pointer, assumed overwritten
+rb_proc_ractor_make_shareable	unclear	-	not checked
+rb_raw_obj_info_buitin_type	fp	J-nogc	ruby_snprintf without PRIsVALUE, debug only
+set_namespace_path	fp	F-stored	path written into the class by RCLASS_WRITE_CLASSPATH
+constant_arg	fp	J-nogc	indirect call to str_to_int, which does not GC
+d_lite_jd	fp	infeasible	date_s_today is always simple
+d_lite_plus	unclear	-	unconfirmed
+dump_locked	fp	F-stored	output_io stored into dc
+match_op	real	E	new Regexp from rb_node_regx_string_val, onig_foreach_name callback interns
+newobj_i	fp	B-getter	rb_tracearg_path
+s3e	real	E	142: bp into old y, y overwritten, rb_str_new allocates first; 231/257 ALLOCV (large only)
+pm_parse_string	out-of-scope-fresh	oracle	ext-pm_parse_string: real, but every caller keeps source (ruby_process_options in opt on the stack, iseq.c RB_GC_GUARD, vm_eval.c StringValue slot, pm_node_source_location RB_GC_GUARD); earlier found in fresh mode only through opt->e_script, wrongly; normal and perfile report it

@@ -1,0 +1,550 @@
+diff -ru a/array.c b/array.c
+--- a/array.c
++++ b/array.c
+@@ -4761,7 +4761,6 @@
+     if (UNDEF_P(rb_check_block_call(obj, idEach, 0, 0, take_i, memo)))
+         rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (must respond to :each)",
+                  rb_obj_class(obj));
+-    RB_GC_GUARD(memo);
+     return result;
+ }
+ 
+diff -ru a/compile.c b/compile.c
+--- a/compile.c
++++ b/compile.c
+@@ -5635,7 +5635,6 @@
+                 }
+                 VALUE hash = rb_hash_alloc_fixed_size(Qfalse, RARRAY_LEN(ary) / 2);
+                 rb_hash_bulk_insert(RARRAY_LEN(ary), RARRAY_CONST_PTR(ary), hash);
+-                RB_GC_GUARD(ary);
+                 hash = RB_OBJ_SET_FROZEN_SHAREABLE(hash);
+ 
+                 /* Emit optimized code */
+diff -ru a/cont.c b/cont.c
+--- a/cont.c
++++ b/cont.c
+@@ -3074,7 +3074,6 @@
+         fiber_stack_release(fiber);
+     }
+ #endif
+-    RB_GC_GUARD(fiber_value);
+ 
+     if (fiber_current()->blocking) {
+         th->blocking += 1;
+diff -ru a/enum.c b/enum.c
+--- a/enum.c
++++ b/enum.c
+@@ -2147,7 +2147,6 @@
+         rb_block_call(obj, id_each, 0, 0, nmin_i, memo);
+     }
+     if (m != &data) data = *m;
+-    RB_GC_GUARD(memo);
+ 
+     nmin_filter(&data);
+     result = data.buf;
+@@ -2697,9 +2696,6 @@
+         if (!UNDEF_P(m->last))
+             minmax_i_update(m->last, m->last, m);
+     }
+-    /* m points into memo, and the last update may trigger GC, calling the
+-     * block or #<=>, before m is read. */
+-    RB_GC_GUARD(memo);
+     if (!UNDEF_P(m->min)) {
+         return rb_assoc_new(m->min, m->max);
+     }
+@@ -4091,9 +4087,6 @@
+     memo = MEMO_FOR(struct slicebefore_arg, arg);
+     if (!NIL_P(memo->prev_elts))
+         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+-    /* &memo->prev_elts points into arg, and the call may trigger GC before
+-     * it reads the argument. */
+-    RB_GC_GUARD(arg);
+     return Qnil;
+ }
+ 
+@@ -4340,9 +4333,6 @@
+     memo = MEMO_FOR(struct sliceafter_arg, arg);
+     if (!NIL_P(memo->prev_elts))
+         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+-    /* &memo->prev_elts points into arg, and the call may trigger GC before
+-     * it reads the argument. */
+-    RB_GC_GUARD(arg);
+     return Qnil;
+ }
+ 
+@@ -4474,9 +4464,6 @@
+     memo = MEMO_FOR(struct slicewhen_arg, arg);
+     if (!NIL_P(memo->prev_elts))
+         rb_funcallv(memo->yielder, id_lshift, 1, &memo->prev_elts);
+-    /* &memo->prev_elts points into arg, and the call may trigger GC before
+-     * it reads the argument. */
+-    RB_GC_GUARD(arg);
+     return Qnil;
+ }
+ 
+@@ -4886,7 +4873,6 @@
+         *m = memo;
+         rb_block_call(obj, id_each, 0, 0, enum_sum_i, arg);
+         memo = *m;
+-        RB_GC_GUARD(arg);
+     }
+ 
+     if (memo.float_value) {
+diff -ru a/enumerator.c b/enumerator.c
+--- a/enumerator.c
++++ b/enumerator.c
+@@ -1234,7 +1234,6 @@
+             rb_str_buf_cat2(str, ")");
+         }
+     }
+-    RB_GC_GUARD(eargs);
+ 
+     return str;
+ }
+@@ -2123,7 +2122,6 @@
+         LAZY_MEMO_RESET_BREAK(result);
+         rb_block_call(value, id_each, 0, 0, lazy_flat_map_i, arg);
+         if (break_p) LAZY_MEMO_SET_BREAK(result);
+-        RB_GC_GUARD(arg);
+         return 0;
+     }
+ 
+@@ -2279,7 +2277,6 @@
+     if (!RTEST(chain)) return 0;
+     value = rb_proc_call_with_block(entry->proc, 1, &(result->memo_value), Qnil);
+     /* entry is embedded in proc_entry, which only the procs array references */
+-    RB_GC_GUARD(proc_entry);
+     LAZY_MEMO_SET_VALUE(result, value);
+     LAZY_MEMO_RESET_PACKED(result);
+ 
+@@ -2327,7 +2324,6 @@
+ 
+     if (RTEST(chain)) return 0;
+     value = rb_proc_call_with_block(entry->proc, 1, &(result->memo_value), Qnil);
+-    RB_GC_GUARD(proc_entry);
+     LAZY_MEMO_SET_VALUE(result, value);
+     LAZY_MEMO_RESET_PACKED(result);
+ 
+@@ -3709,7 +3705,6 @@
+         VALUE data = (VALUE)rb_imemo_memo_new(state, Qnil, index);
+ 
+         rb_block_call(eobj, id_each_entry, 0, NULL, product_each_i, data);
+-        RB_GC_GUARD(data);
+     }
+     else {
+         rb_funcall(pstate->block, id_call, 1, rb_ary_dup(pstate->args));
+@@ -3732,7 +3727,6 @@
+     };
+ 
+     product_each(state, 0);
+-    RB_GC_GUARD(state);
+     return obj;
+ }
+ 
+diff -ru a/ext/json/fbuffer/fbuffer.h b/ext/json/fbuffer/fbuffer.h
+--- a/ext/json/fbuffer/fbuffer.h
++++ b/ext/json/fbuffer/fbuffer.h
+@@ -178,7 +178,6 @@
+     RSTRING_GETMEM(str, ptr, len);
+ 
+     fbuffer_append(fb, ptr, len);
+-    RB_GC_GUARD(str);
+ }
+ 
+ static void fbuffer_append_str_repeat(FBuffer *fb, VALUE str, size_t repeat)
+@@ -195,7 +194,6 @@
+         fbuffer_append_reserved(fb, ptr, len);
+         repeat--;
+     }
+-    RB_GC_GUARD(str);
+ }
+ 
+ static inline void fbuffer_append_char(FBuffer *fb, char newchr)
+diff -ru a/ext/json/generator/generator.c b/ext/json/generator/generator.c
+--- a/ext/json/generator/generator.c
++++ b/ext/json/generator/generator.c
+@@ -973,7 +973,6 @@
+             break;
+     }
+     fbuffer_append_char(buffer, '"');
+-    RB_GC_GUARD(str);
+ }
+ 
+ static void generate_json_string(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
+diff -ru a/ext/zlib/zlib.c b/ext/zlib/zlib.c
+--- a/ext/zlib/zlib.c
++++ b/ext/zlib/zlib.c
+@@ -4129,7 +4129,6 @@
+             }
+             tmpbuf = gzfile_read_all(get_gzfile(obj), Qnil);
+             rb_str_cat(buf, RSTRING_PTR(tmpbuf), RSTRING_LEN(tmpbuf));
+-            RB_GC_GUARD(tmpbuf);
+         }
+ 
+         rb_gzreader_read(0, 0, obj);
+diff -ru a/file.c b/file.c
+--- a/file.c
++++ b/file.c
+@@ -4985,11 +4985,6 @@
+     }
+ #endif
+     copy_home_path(result, dir);
+-#ifdef HAVE_PWD_H
+-    /* dir points into dirname, and copy_home_path may trigger GC while
+-     * resizing result before copying from dir. */
+-    RB_GC_GUARD(dirname);
+-#endif
+     return result;
+ }
+ 
+@@ -5088,9 +5083,6 @@
+     rb_str_resize(result, buflen);
+     buf = RSTRING_PTR(result);
+     memcpy(buf, cwdp, dirlen);
+-    /* dirname may be a new string made above, and rb_str_resize may trigger
+-     * GC before copying from cwdp, which points into it. */
+-    RB_GC_GUARD(dirname);
+     rb_enc_associate(result, *enc);
+     return buf + dirlen;
+ }
+@@ -5615,7 +5607,6 @@
+                                      loopcheck, mode, !*unresolved_firstsep))
+                         return -1;
+                     RB_GC_GUARD(link_orig);
+-                    RB_GC_GUARD(link);
+                     rb_hash_aset(loopcheck, testpath, rb_str_dup_frozen(*resolvedp));
+                 }
+                 else
+diff -ru a/id_table.c b/id_table.c
+--- a/id_table.c
++++ b/id_table.c
+@@ -450,7 +450,6 @@
+     rb_id_table_foreach(old_tbl, managed_id_table_dup_i, new_tbl);
+     /* The table body is embedded (RUBY_TYPED_EMBEDDABLE), so old_tbl is an
+      * interior pointer.  Keep old_table live in case dup_i triggers a GC. */
+-    RB_GC_GUARD(old_table);
+     return obj;
+ }
+ 
+@@ -472,7 +471,6 @@
+     int result = rb_id_table_insert_key(managed_id_table_ptr(table), key, val);
+     /* The table body is embedded (RUBY_TYPED_EMBEDDABLE), so the pointer above
+      * is interior.  Keep table live in case the insert grows the buffer. */
+-    RB_GC_GUARD(table);
+     return result;
+ }
+ 
+@@ -494,14 +492,12 @@
+     rb_id_table_foreach(managed_id_table_ptr(table), func, data);
+     /* The table body is embedded (RUBY_TYPED_EMBEDDABLE), so the pointer above
+      * is interior.  Keep table live in case func triggers a GC. */
+-    RB_GC_GUARD(table);
+ }
+ 
+ void
+ rb_managed_id_table_foreach_values(VALUE table, rb_id_table_foreach_values_func_t *func, void *data)
+ {
+     rb_id_table_foreach_values(managed_id_table_ptr(table), func, data);
+-    RB_GC_GUARD(table);
+ }
+ 
+ int
+diff -ru a/io.c b/io.c
+--- a/io.c
++++ b/io.c
+@@ -10981,17 +10981,13 @@
+     if (!NIL_P(read)) {
+         Check_Type(read, T_ARRAY);
+         for (i=0; i<RARRAY_LEN(read); i++) {
+-            VALUE io = rb_io_get_io(RARRAY_AREF(read, i));
+-            GetOpenFile(io, fptr);
++            GetOpenFile(rb_io_get_io(RARRAY_AREF(read, i)), fptr);
+             rb_fd_set(fptr->fd, &fds[0]);
+             if (READ_DATA_PENDING(fptr) || READ_CHAR_PENDING(fptr)) { /* check for buffered data */
+                 pending++;
+                 rb_fd_set(fptr->fd, &fds[3]);
+             }
+             if (max < fptr->fd) max = fptr->fd;
+-            /* io may be a new object from #to_io, referred to only from here,
+-             * and rb_fd_set may trigger GC before fptr is read. */
+-            RB_GC_GUARD(io);
+         }
+         if (pending) {		/* no blocking if there's buffered data */
+             timerec.tv_sec = timerec.tv_usec = 0;
+@@ -11009,7 +11005,6 @@
+             GetOpenFile(write_io, fptr);
+             rb_fd_set(fptr->fd, &fds[1]);
+             if (max < fptr->fd) max = fptr->fd;
+-            RB_GC_GUARD(write_io);
+         }
+         wp = &fds[1];
+     }
+@@ -11029,7 +11024,6 @@
+                 rb_fd_set(fptr->fd, &fds[2]);
+                 if (max < fptr->fd) max = fptr->fd;
+             }
+-            RB_GC_GUARD(write_io);
+         }
+         ep = &fds[2];
+     }
+@@ -12085,10 +12079,6 @@
+             tmp = rb_check_string_type(v1);
+             if (!NIL_P(tmp) && rb_enc_asciicompat(enc = rb_enc_get(tmp))) {
+                 parse_mode_enc(RSTRING_PTR(tmp), enc, &enc, &enc2, NULL);
+-                /* tmp may be a new string converted from v1, and
+-                 * parse_mode_enc may trigger GC (loading an encoding, or
+-                 * warning about an unknown one) while reading it. */
+-                RB_GC_GUARD(tmp);
+                 SET_UNIVERSAL_NEWLINE_DECORATOR_IF_ENC2(enc2, ecflags);
+             }
+             else {
+@@ -12322,10 +12312,6 @@
+         n = RARRAY_LENINT(v);
+         rb_check_arity(n, 0, 3); /* rb_io_open */
+         rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, n, RARRAY_CONST_PTR(v), "02:", &vmode, &vperm, &opt);
+-        /* v may be a new array from #to_ary, referred to only from here, and
+-         * rb_scan_args_kw may trigger GC, duplicating the keywords, before it
+-         * reads the elements. */
+-        RB_GC_GUARD(v);
+     }
+     arg->io = rb_io_open(klass, path, vmode, vperm, opt);
+ }
+@@ -12802,10 +12788,6 @@
+ struct copy_stream_struct {
+     VALUE src;
+     VALUE dst;
+-    /* The IOs that src_fptr and dst_fptr belong to, which may be new objects
+-     * from #to_io referred to only from here */
+-    VALUE src_io;
+-    VALUE dst_io;
+     rb_off_t copy_length; /* (rb_off_t)-1 if not specified */
+     rb_off_t src_offset; /* (rb_off_t)-1 if not specified */
+ 
+@@ -13615,7 +13597,6 @@
+             stp->src = src_io;
+             stp->close_src = 1;
+         }
+-        stp->src_io = src_io;
+         RB_IO_POINTER(src_io, stp->src_fptr);
+         rb_io_check_byte_readable(stp->src_fptr);
+ 
+@@ -13653,7 +13634,6 @@
+             dst_io = GetWriteIO(dst_io);
+             stp->dst = dst_io;
+         }
+-        stp->dst_io = dst_io;
+         RB_IO_POINTER(dst_io, stp->dst_fptr);
+         rb_io_check_writable(stp->dst_fptr);
+ 
+diff -ru a/iseq.c b/iseq.c
+--- a/iseq.c
++++ b/iseq.c
+@@ -3790,7 +3790,6 @@
+     rb_ary_push(val, exception);
+     rb_ary_push(val, body);
+ 
+-    RB_GC_GUARD(iseq_value);
+ 
+     return val;
+ }
+diff -ru a/marshal.c b/marshal.c
+--- a/marshal.c
++++ b/marshal.c
+@@ -1394,7 +1394,6 @@
+         memcpy(arg->buf, RSTRING_PTR(str), read_len);
+         arg->offset = 0;
+         arg->buflen = read_len;
+-        RB_GC_GUARD(str);
+     }
+     arg->buflen--;
+     return arg->buf[arg->offset++];
+diff -ru a/pack.c b/pack.c
+--- a/pack.c
++++ b/pack.c
+@@ -913,9 +913,6 @@
+                 }
+ 
+                 rb_str_buf_cat(res, RSTRING_PTR(buf), RSTRING_LEN(buf));
+-                /* rb_str_buf_cat may trigger GC while resizing res before
+-                 * copying from buf. */
+-                RB_GC_GUARD(buf);
+             }
+             break;
+ 
+diff -ru a/prism_compile.c b/prism_compile.c
+--- a/prism_compile.c
++++ b/prism_compile.c
+@@ -869,7 +869,6 @@
+ 
+         VALUE value = rb_hash_alloc_fixed_size(Qfalse, elements->size);
+         rb_hash_bulk_insert(RARRAY_LEN(array), RARRAY_CONST_PTR(array), value);
+-        RB_GC_GUARD(array);
+ 
+         RB_OBJ_SET_FROZEN_SHAREABLE(value);
+         return value;
+@@ -1557,7 +1556,6 @@
+ 
+                     VALUE hash = rb_hash_alloc_fixed_size(Qfalse, RARRAY_LEN(ary) / 2);
+                     rb_hash_bulk_insert(RARRAY_LEN(ary), RARRAY_CONST_PTR(ary), hash);
+-                    RB_GC_GUARD(ary);
+                     RB_OBJ_SET_FROZEN_SHAREABLE(hash);
+ 
+                     // Emit optimized code.
+@@ -11190,8 +11188,6 @@
+ 
+     VALUE error = pm_parse_process(result, node, script_lines);
+ 
+-    RB_GC_GUARD(source);
+-    RB_GC_GUARD(filepath);
+     return error;
+ }
+ 
+diff -ru a/proc.c b/proc.c
+--- a/proc.c
++++ b/proc.c
+@@ -4671,7 +4671,6 @@
+         // GC can reclaim the array while it is still being read as argv,
+         // crashing with "try to mark T_NONE object".
+         VALUE result = rb_proc_call_with_block(proc, check_argc(RARRAY_LEN(passed)), RARRAY_CONST_PTR(passed), blockarg);
+-        RB_GC_GUARD(passed);
+         return result;
+     }
+ }
+diff -ru a/ractor_sync.c b/ractor_sync.c
+--- a/ractor_sync.c
++++ b/ractor_sync.c
+@@ -134,7 +134,6 @@
+     const rb_hrtime_t *end = ractor_timeout_deadline(timeout, &deadline);
+ 
+     VALUE v = ractor_receive(ec, rp, end);
+-    RB_GC_GUARD(self);
+ 
+     // no message before the timeout
+     return UNDEF_P(v) ? Qnil : v;
+@@ -145,7 +144,6 @@
+ {
+     const struct ractor_port *rp = RACTOR_PORT_PTR(self);
+     ractor_send(ec, rp, obj, RTEST(move));
+-    RB_GC_GUARD(self);
+     return self;
+ }
+ 
+@@ -798,7 +796,6 @@
+     const struct ractor_port *rp = RACTOR_PORT_PTR(port);
+     const bool registered = ractor_monitor_port(ec, self, rp);
+     /* rp points into port, which is embedded and may be referenced only from here */
+-    RB_GC_GUARD(port);
+     return RBOOL(registered);
+ }
+ 
+diff -ru a/re.c b/re.c
+--- a/re.c
++++ b/re.c
+@@ -2486,7 +2486,6 @@
+ 
+     RB_GC_GUARD(re);
+     RB_GC_GUARD(str);
+-    RB_GC_GUARD(lock);
+ 
+     if (result == ONIGERR_INTERRUPTED) reg_onig_raise_interrupt();
+     /* not locked by this: the owner of the lock may have modified str */
+diff -ru a/ruby.c b/ruby.c
+--- a/ruby.c
++++ b/ruby.c
+@@ -2826,10 +2826,6 @@
+                     opt->warning = 0;
+                     moreswitches(p + 1, opt, 0);
+                 }
+-                /* str and p point into line, which is referred to only from
+-                 * this frame, and warn_cr_in_shebang and moreswitches may
+-                 * trigger GC while they are used. */
+-                RB_GC_GUARD(line);
+ 
+                 /* push back shebang for pragma may exist in next line */
+                 rb_io_ungetbyte(f, rb_str_new2("!\n"));
+diff -ru a/scheduler.c b/scheduler.c
+--- a/scheduler.c
++++ b/scheduler.c
+@@ -1264,7 +1264,6 @@
+     operation->unblock_function = NULL;
+ 
+     // Ensure that the blocking operation remains visible until this point:
+-    RB_GC_GUARD(blocking_operation);
+ 
+     // If the blocking operation was never executed, return Qundef to signal the caller to use rb_nogvl instead
+     if (current_status == RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED) {
+diff -ru a/set.c b/set.c
+--- a/set.c
++++ b/set.c
+@@ -600,7 +600,6 @@
+     set_copy(&new_table, other_table);
+     set_free_embedded_table(&sobj->table);
+     sobj->table = new_table;
+-    RB_GC_GUARD(other);
+     rb_gc_writebarrier_remember(set);
+ 
+     return set;
+@@ -1246,7 +1245,6 @@
+         };
+         rb_block_call(other, enum_method_id(other), 0, 0, set_intersection_block, data);
+     }
+-    RB_GC_GUARD(data);
+ 
+     return new_set;
+ }
+diff -ru a/string.c b/string.c
+--- a/string.c
++++ b/string.c
+@@ -2738,7 +2738,6 @@
+ 
+     if (!NIL_P(tmp)) {
+         VALUE result = rb_str_format_ary(RARRAY_LENINT(tmp), RARRAY_CONST_PTR(tmp), str, tmp);
+-        RB_GC_GUARD(tmp);
+         return result;
+     }
+     return rb_str_format(1, &arg, str);
+@@ -15754,11 +15753,6 @@
+         }
+         cr = ENC_CODERANGE_VALID;
+     }
+-    /* repl may be a new string, converted from the argument (rep points into
+-     * it) or returned by the block, and rb_str_buf_cat may trigger GC while
+-     * resizing buf before copying from it. Guarding the variable keeps each
+-     * value assigned to it on the stack until the next assignment. */
+-    RB_GC_GUARD(repl);
+     rb_enc_associate(buf, enc);
+     ENC_CODERANGE_SET(buf, cr);
+     return buf;
+diff -ru a/thread_sync.c b/thread_sync.c
+--- a/thread_sync.c
++++ b/thread_sync.c
+@@ -1356,7 +1356,6 @@
+     }
+     args->mc->count++;
+     /* mc is embedded in the monitor, which nothing else keeps on the stack while the lock blocks */
+-    RB_GC_GUARD(args->monitor);
+ }
+ 
+ static VALUE
+diff -ru a/transcode.c b/transcode.c
+--- a/transcode.c
++++ b/transcode.c
+@@ -2473,7 +2473,6 @@
+         if (!NIL_OR_UNDEF_P(rep)) {
+             ret = rb_econv_insert_output(ec, (const unsigned char *)RSTRING_PTR(rep),
+                     RSTRING_LEN(rep), rb_enc_name(rb_enc_get(rep)));
+-            RB_GC_GUARD(rep); // insert_output may GC while reading rep's bytes
+             if ((int)ret == -1) {
+                 rb_econv_close(ec);
+                 rb_raise(rb_eArgError, "too big fallback string");
+diff -ru a/vm_method.c b/vm_method.c
+--- a/vm_method.c
++++ b/vm_method.c
+@@ -537,7 +537,6 @@
+                             for (rb_len_t i = 0; i < RARRAY_LEN(origins); i++) {
+                                 invalidate_callable_method_entry_in_every_m_table(RARRAY_AREF(origins, i), mid, cme);
+                             }
+-                            RB_GC_GUARD(origins);
+                         }
+                     }
+ 

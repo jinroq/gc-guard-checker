@@ -324,6 +324,8 @@ the core and the extensions. In this mode (linked), it reports 71 values, 49
 of them at the sites of those fixes, and finds 32 of the 33: the one missed,
 `source` in `pm_parse_string`, is kept by every caller now. By default, it
 reports 435 values linked, or 479 file by file, and finds all of them.
+`evaluation/run.sh` measures them again (see
+[evaluation/README.md](evaluation/README.md)).
 
 ## Triaging reports
 

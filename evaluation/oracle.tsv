@@ -1,0 +1,59 @@
+# id	group	file	function	value	source	status	also_reported_in
+own-pack_w	own	pack.c	pack_pack	buf	cc912b35a7 (#20244)	valid	-
+own-scrub	own	string.c	enc_str_scrub	repl	552877bc75 (#20245)	valid	-
+own-append_fspath	own	file.c	append_fspath	dirname	6478deb7d2 (#20205)	valid	-
+own-load_file_internal	own	ruby.c	load_file_internal	line	f0e75559ee (#20254)	valid	-
+own-enum_minmax	own	enum.c	enum_minmax	memo	51c7f9f989 (#20255)	valid	-
+own-slicebefore_i	own	enum.c	slicebefore_i	arg	953be86dce (#20278)	valid	-
+own-sliceafter_i	own	enum.c	sliceafter_i	arg	953be86dce (#20278)	valid	-
+own-slicewhen_i	own	enum.c	slicewhen_i	arg	953be86dce (#20278)	valid	-
+own-rb_home_dir_of	own	file.c	rb_home_dir_of	dirname	e55bce08e4 (#20234)	valid	-
+own-select_internal	own	io.c	select_internal	io	40746a5376 (#20279)	valid	-
+own-copy_stream	own	io.c	copy_stream_body	src_io	d7214a1cc8 (#20280)	valid	-
+own-open_key_args	own	io.c	open_key_args	v	32f2ed2187 (#20293)	valid	-
+own-io_encoding_set	own	io.c	io_encoding_set	tmp	738c751b85 (#20253)	valid	-
+own-str_inspect	own	string.c	rb_str_inspect	str	open #20304	valid	-
+own-str_escape	own	string.c	rb_str_escape	str	open #20304	valid	-
+own-reg_error_desc	own	re.c	rb_reg_error_desc	str	open #20307	valid	-
+own-push_glob	own	dir.c	push_glob	str	open #20308	valid	-
+own-bigdivrem	own	bignum.c	bigdivrem	x	open #20309	valid	-
+own-str_casemap	own	string.c	rb_str_casemap	source	open #20310	valid	-
+own-io_close	own	io.c	rb_io_close	io	open #20311	valid	io_close_fptr
+own-x509stctx	own	ext/openssl/ossl_x509store.c	ossl_x509store_verify	ctx	ruby/openssl#1173	valid	ossl_x509stctx_get_chain
+ext-zcat	ext	ext/zlib/zlib.c	rb_gzreader_s_zcat	tmpbuf	cfb0984a22	valid	-
+ext-realpath_rec	ext	file.c	realpath_rec	link	670f6c1541	valid	-
+ext-transcode_loop	ext	transcode.c	transcode_loop	rep	6804addeec	valid	-
+ext-set_initialize_copy	ext	set.c	set_i_initialize_copy	other	4ecd94d4b0	valid	-
+ext-set_intersection	ext	set.c	set_i_intersection	data	3ea4bc3f79	defensive	-
+ext-lazy_flat_map_proc	ext	enumerator.c	lazy_flat_map_proc	arg	9267f6fba0	defensive	-
+ext-enum_sum	ext	enum.c	enum_sum	arg	3ac822c7e1	defensive	-
+ext-nmin_run	ext	enum.c	rb_nmin_run	memo	c861619e89	valid	-
+ext-json_raw_generate	ext	ext/json/generator/generator.c	raw_generate_json_string	str	ad5851e797	valid	-
+ext-curry	ext	proc.c	curry	passed	f1154323c5	valid	-
+ext-clear_method_cache	ext	vm_method.c	clear_method_cache_by_id_in_class	origins	954f4dc4c8	unverified	-
+ext-pm_parse_string	ext	prism_compile.c	pm_parse_string	source	1165d7c6ba	valid	-
+ext-append_method_args	ext	enumerator.c	append_method_args	eargs	5dcc311fa6	unverified	-
+ext-compile_hash	ext	compile.c	compile_hash	ary	30ec9c089e	valid	-
+ext-pm_static_literal	ext	prism_compile.c	pm_static_literal_value	array	30ec9c089e	valid	-
+ext-pm_compile_hash	ext	prism_compile.c	pm_compile_hash_elements	ary	30ec9c089e	valid	-
+ext-fbuffer_append_str	ext	ext/json/fbuffer/fbuffer.h	fbuffer_append_str	str	4068ff3bdf	valid	generate_json_bignum,generate_json_fallback,generate_json_float,generate_json_fragment,generate_json_rfc8785_number
+ext-fbuffer_append_str_repeat	ext	ext/json/fbuffer/fbuffer.h	fbuffer_append_str_repeat	str	4068ff3bdf	move	-
+ext-str_format_m	ext	string.c	rb_str_format_m	tmp	726205b354	defensive	-
+ext-iseq_data_to_ary	ext	iseq.c	iseq_data_to_ary	iseq_value	5c24f4081d	unverified	-
+ext-fiber_switch	ext	cont.c	fiber_switch	fiber_value	84a27934cf	outside	-
+ext-port_receive	ext	ractor_sync.c	ractor_port_receive	self	fc6ff6fbcc	defensive	-
+ext-port_send	ext	ractor_sync.c	ractor_port_send	self	fc6ff6fbcc	defensive	-
+ext-blocking_operation_wait	ext	scheduler.c	rb_fiber_scheduler_blocking_operation_wait	blocking_operation	8351378bf3	defensive	-
+ext-reg_onig_match	ext	re.c	rb_reg_onig_match	lock	b0bea23c5f	defensive	-
+ext-id_table_dup	ext	id_table.c	rb_managed_id_table_dup	old_table	8ebf16fa73	move	-
+ext-id_table_foreach	ext	id_table.c	rb_managed_id_table_foreach	table	8ebf16fa73	move	-
+ext-id_table_foreach_values	ext	id_table.c	rb_managed_id_table_foreach_values	table	8ebf16fa73	move	-
+ext-id_table_insert	ext	id_table.c	rb_managed_id_table_insert_serial	table	ce37be7c77	move	-
+ext-monitor_enter0	ext	thread_sync.c	monitor_enter0	args->monitor	4c28391bff	defensive	-
+ext-ractor_monitor	ext	ractor_sync.c	ractor_monitor	port	891973a944	unverified	-
+ext-lazy_grep_iter	ext	enumerator.c	lazy_grep_iter_proc	proc_entry	3aca42248c	move	-
+ext-lazy_grep_v_iter	ext	enumerator.c	lazy_grep_v_iter_proc	proc_entry	3aca42248c	move	-
+ext-take_items	ext	array.c	take_items	memo	34b29773ee	defensive	-
+ext-product_each	ext	enumerator.c	product_each	data	ac79d21838	defensive	-
+ext-enum_product_run	ext	enumerator.c	enum_product_run	state	ac79d21838	defensive	-
+ext-r_byte1_buffered	ext	marshal.c	r_byte1_buffered	str	8ed456afc9	defensive	-
