@@ -50,7 +50,10 @@ is not an object in the heap.
 `v` is considered live at C when
 
 - `v`, or a value with the same bits (casts, phis and selects merging `v`, a
-  value compared equal to `v` in the dominated region), is used after C. In a
+  value compared equal to `v` in the dominated region, a phi of the same block
+  as one of these phis taking what it takes wherever that is not a constant, as
+  clang splits `spat` in `rb_str_split_m` into two phis differing only where
+  one is `Qnil`), is used after C. In a
   loop, a use in the next iteration after `v` is defined again is of a new
   value, so it does not count. Likewise a value `v` is made from
   (`x` in `v = rb_io_taint_check(x)`) computed again between `v` and C is a

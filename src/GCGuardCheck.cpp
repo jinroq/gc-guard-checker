@@ -723,6 +723,22 @@ bool isConstantAt(Value *V, const Instruction &C, const DominatorTree &DT) {
   return false;
 }
 
+// Whether Twin, a phi of the block of PN, takes what PN takes from every
+// block PN takes a value not constant from, so that it is PN whenever PN is
+// an object (as clang splits a variable into two phis, differing only where
+// one is Qnil)
+bool isTwinPhi(PHINode &PN, PHINode &Twin) {
+  if (&Twin == &PN || Twin.getType() != PN.getType())
+    return false;
+  for (unsigned I = 0; I < PN.getNumIncomingValues(); ++I) {
+    Value *In = PN.getIncomingValue(I);
+    if (!isa<Constant>(In) &&
+        Twin.getIncomingValueForBlock(PN.getIncomingBlock(I)) != In)
+      return false;
+  }
+  return true;
+}
+
 // Collects the values that may have the same bits as v (v itself,
 // inttoptr(v), its casts, GEPs with zero offset, and phis/selects merging v).
 // If any of them is in a register or on the stack, the conservative GC marks
@@ -733,6 +749,9 @@ bool isConstantAt(Value *V, const Instruction &C, const DominatorTree &DT) {
 // When DT and Base are given, a value W compared with v by icmp eq/ne is also
 // an alias if the "equal" edge dominates Base, since the compiler may replace
 // v with W there (equality propagation by GVN).
+//
+// A twin of a phi among them (see isTwinPhi) is one too: it is the phi
+// whenever the phi is an object.
 //
 // Without WithConstantMerges, a phi/select merging a constant (orig = c ? v :
 // Qnil) is left out, with the values made from it: it is v only on some paths,
@@ -758,6 +777,10 @@ SmallPtrSet<Value *, 8> collectValueAliases(Value *V,
       continue;
     if (auto *CB = dyn_cast<CallBase>(A); CB && returnsFirstArgument(*CB))
       Worklist.push_back(CB->getArgOperand(0));
+    if (auto *PN = dyn_cast<PHINode>(A))
+      for (PHINode &Twin : PN->getParent()->phis())
+        if (isTwinPhi(*PN, Twin))
+          Worklist.push_back(&Twin);
     for (User *U : A->users()) {
       if (!WithConstantMerges && MergesConstant(U))
         continue;

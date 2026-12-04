@@ -327,6 +327,11 @@ class TestGCGuardCheck < Test::Unit::TestCase
 
   # The same before a function returns it, or before it is merged with a
   # value not new, on the path it comes from
+  def test_twin_phis_keep_the_value
+    assert_equal(%w[bad_phi_in_other_block bad_twin_constant_where_object bad_twin_differing_where_object],
+                 reported_functions("twin_phis.ll"))
+  end
+
   def test_fresh_values_written_by_callees
     bad = %w[bad_written_by_callee_on_one_path bad_written_by_recursive_callee bad_written_into_new_list_by_callee
              bad_written_through_argument_by_callee]
