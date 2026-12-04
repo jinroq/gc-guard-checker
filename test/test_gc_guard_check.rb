@@ -93,7 +93,7 @@ class TestGCGuardCheck < Test::Unit::TestCase
   end
 
   def test_no_report_for_known_non_gc_functions
-    assert_equal(["bad_pointer_passed_to_rb_raise", "bad_similar_name_to_non_gc_function"],
+    assert_equal(%w[bad_pointer_passed_to_rb_raise bad_reallocating bad_similar_name_to_non_gc_function],
                  reported_functions("known_non_gc_functions.c"))
   end
 

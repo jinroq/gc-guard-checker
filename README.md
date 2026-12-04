@@ -108,7 +108,7 @@ A call is considered not to trigger GC when it
   registers it), or
 - is in a short list of functions whose implementations were checked not to GC
   when they return: CRuby functions (`rb_gc_writebarrier`,
-  `rb_io_check_closed`, `rb_bug`, ...), system calls that LLVM does not know
+  `rb_io_check_closed`, `rb_bug`, `ruby_xfree`, ...), system calls that LLVM does not know
   (`send`, `recv`, `setjmp`, ...) and zlib's checksums (`crc32`, `adler32`). See
   `isKnownNonGCFunction` in `src/GCGuardCheck.cpp`,
 - calls a function of an encoding through `rb_encoding`

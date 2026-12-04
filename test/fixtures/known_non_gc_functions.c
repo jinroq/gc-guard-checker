@@ -68,3 +68,25 @@ VALUE bad_pointer_passed_to_rb_raise(VALUE str, int n)
         rb_raise(rb_eArgError, "error: %s", p);
     return INT2FIX(n);
 }
+
+/* Freeing memory, which with the default GC only counts it down, and never
+ * runs GC (only allocating does). Not reported. */
+void ruby_xfree_sized(void *ptr, size_t size);
+void ruby_mimfree(void *ptr);
+
+VALUE ok_freeing(VALUE str, void *a, void *b, void *c)
+{
+    const char *p = RSTRING_PTR(str);
+    ruby_xfree(a);
+    ruby_xfree_sized(b, 8);
+    ruby_mimfree(c);
+    return INT2FIX(p[0]);
+}
+
+/* Reallocating may run GC, as allocating does. Reported (boundary). */
+VALUE bad_reallocating(VALUE str, void *a)
+{
+    const char *p = RSTRING_PTR(str);
+    a = ruby_xrealloc(a, 16);
+    return INT2FIX(p[0] + (a != 0));
+}

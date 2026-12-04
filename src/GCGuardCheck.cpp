@@ -370,6 +370,11 @@ bool isKnownNonGCFunction(StringRef Name) {
       "crc32_z",
       "adler32",
       "adler32_z",
+      // Free memory, which with the default GC only counts the freed size
+      // down (objspace_malloc_increase runs GC only for an allocation)
+      "ruby_xfree",
+      "ruby_xfree_sized",
+      "ruby_mimfree",
       // Writes the message with C functions (vsnprintf) and ends the
       // process, so a pointer it receives is read before anything could
       // trigger GC. Unlike it, rb_raise formats the message while
