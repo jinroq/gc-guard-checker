@@ -1535,15 +1535,36 @@ SlotUses computeSlotUses(AllocaInst *Slot) {
   return Uses;
 }
 
-// The results of computeSlotUses, kept during the run of the pass on a
-// module, which does not change the IR
-DenseMap<const AllocaInst *, SlotUses> SlotUsesCache;
+// The results of computeSlotUses, kept while a run of the pass on a module
+// (which does not change the IR) holds an instance: the functions asking for
+// them are called deep inside the analyses, so they find the one of the run
+// through Current instead of being given it.
+class SlotUsesCache {
+public:
+  SlotUsesCache() {
+    assert(!Current && "a run of the pass already holds a SlotUsesCache");
+    Current = this;
+  }
+  ~SlotUsesCache() { Current = nullptr; }
+  SlotUsesCache(const SlotUsesCache &) = delete;
+  SlotUsesCache &operator=(const SlotUsesCache &) = delete;
+
+  static const SlotUses &get(AllocaInst *Slot) {
+    assert(Current && "slot uses asked for outside a run of the pass");
+    auto &Uses = Current->Uses;
+    auto It = Uses.find(Slot);
+    if (It == Uses.end())
+      It = Uses.try_emplace(Slot, computeSlotUses(Slot)).first;
+    return It->second;
+  }
+
+private:
+  static inline SlotUsesCache *Current = nullptr;
+  DenseMap<const AllocaInst *, SlotUses> Uses;
+};
 
 const SlotUses &collectSlotUses(AllocaInst *Slot) {
-  auto It = SlotUsesCache.find(Slot);
-  if (It == SlotUsesCache.end())
-    It = SlotUsesCache.try_emplace(Slot, computeSlotUses(Slot)).first;
-  return It->second;
+  return SlotUsesCache::get(Slot);
 }
 
 bool hasUnknownStores(AllocaInst *Slot) {
@@ -3234,13 +3255,12 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
+    SlotUsesCache Slots;
     CallerAnalysis CA(M, FAM);
     GCEffects GE(M, FAM);
-    SlotUsesCache.clear();
     for (Function &F : M)
       if (!F.isDeclaration())
         checkFunction(F, FAM, CA, GE);
-    SlotUsesCache.clear();
     return PreservedAnalyses::all();
   }
 
