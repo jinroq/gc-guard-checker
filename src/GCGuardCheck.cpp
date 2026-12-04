@@ -562,6 +562,25 @@ bool isInGCFiles(const Function &F, ArrayRef<std::string> Roots) {
   });
 }
 
+// The files of the GC in a module (see isInGCFiles), with what was found for
+// each function: finding the path of a function asks for the working
+// directory, and the same callees are asked about from many calls.
+class GCFiles {
+public:
+  explicit GCFiles(const Module &M) : Roots(gcSourceRoots(M)) {}
+
+  bool contains(const Function &F) const {
+    auto [It, Inserted] = InGCFiles.try_emplace(&F, false);
+    if (Inserted)
+      It->second = isInGCFiles(F, Roots);
+    return It->second;
+  }
+
+private:
+  SmallVector<std::string, 1> Roots;
+  mutable DenseMap<const Function *, bool> InGCFiles;
+};
+
 // Whether F has a body that is the one run: not a declaration, and not a weak
 // definition that another one may replace at link time
 bool hasKnownBody(const Function &F) {
@@ -594,8 +613,8 @@ bool callsReturnsTwice(const Function &F) {
 // setjmp, where a raise may come back.
 class GCEffects {
 public:
-  GCEffects(Module &M, FunctionAnalysisManager &FAM)
-      : FAM(FAM), GCSourceRoots(gcSourceRoots(M)) {
+  GCEffects(Module &M, FunctionAnalysisManager &FAM, const GCFiles &Files)
+      : FAM(FAM), GC(Files) {
     for (Function &F : M)
       if (hasKnownBody(F) && callsReturnsTwice(F))
         CatchesRaise.insert(&F);
@@ -625,7 +644,7 @@ private:
          isOpenSSLFunctionWithoutCallback(Callee->getName())))
       return false;
     if (isGCEntryFunction(Callee->getName()) ||
-        isInGCFiles(*Callee, GCSourceRoots))
+        GC.contains(*Callee))
       return true;
     if (hasKnownBody(*Callee))
       return (AtAll ? MayGCAtAll : MayGCOnReturn).contains(Callee);
@@ -675,7 +694,7 @@ private:
   }
 
   FunctionAnalysisManager &FAM;
-  SmallVector<std::string, 1> GCSourceRoots;
+  const GCFiles &GC;
   DenseSet<const Function *> CatchesRaise;
   DenseSet<const Function *> MayGCAtAll;
   DenseSet<const Function *> MayGCOnReturn;
@@ -1961,8 +1980,8 @@ bool isLiveAt(Value *V, Instruction *C, const DominatorTree &DT,
 // callback, stored in a table, ...), may have unknown callers.
 class CallerAnalysis {
 public:
-  CallerAnalysis(Module &M, FunctionAnalysisManager &FAM)
-      : FAM(FAM), GCSourceRoots(gcSourceRoots(M)) {}
+  CallerAnalysis(FunctionAnalysisManager &FAM, const GCFiles &Files)
+      : FAM(FAM), GC(Files) {}
 
   bool isKeptAlive(Value *V, unsigned Depth = 0) {
     if (auto *A = dyn_cast<Argument>(V))
@@ -2503,7 +2522,7 @@ private:
   bool makesObjectsElsewhere(const Function &F) const {
     static const StringSet<> VMNames = {"rb_vm_exec", "vm_exec_core"};
     StringRef Name = F.getName();
-    return isGCEntryFunction(Name) || isInGCFiles(F, GCSourceRoots) ||
+    return isGCEntryFunction(Name) || GC.contains(F) ||
            VMNames.contains(Name);
   }
 
@@ -2749,7 +2768,7 @@ private:
   }
 
   FunctionAnalysisManager &FAM;
-  SmallVector<std::string, 1> GCSourceRoots;
+  const GCFiles &GC;
   DenseMap<Function *, FunctionUses> Uses;
   DenseMap<Function *, std::optional<ReturnedSource>> Returned;
   DenseMap<Argument *, bool> ArgCache;
@@ -3256,8 +3275,9 @@ struct GCGuardCheckPass : PassInfoMixin<GCGuardCheckPass> {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
     SlotUsesCache Slots;
-    CallerAnalysis CA(M, FAM);
-    GCEffects GE(M, FAM);
+    GCFiles GC(M);
+    CallerAnalysis CA(FAM, GC);
+    GCEffects GE(M, FAM, GC);
     for (Function &F : M)
       if (!F.isDeclaration())
         checkFunction(F, FAM, CA, GE);
