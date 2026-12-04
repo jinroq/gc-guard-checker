@@ -284,7 +284,8 @@ offset.
 A new object written, on every path from where it is made to the call, to
 where the GC finds it is not reported: a global variable (an atomic store
 too), memory the caller gives through a pointer argument, an object not new
-by `RB_OBJ_WRITE` (a store, with `rb_gc_writebarrier` naming the object), or
+by `RB_OBJ_WRITE` (a store, not to the stack, with `rb_gc_writebarrier`
+naming the object on the paths after it), or
 by `rb_ivar_set`, `rb_iv_set`, `rb_hash_aset`, `rb_ary_push`, `rb_ary_store`
 and `rb_const_set`, or one registered by `rb_gc_register_mark_object` and
 `rb_vm_register_global_object`. Not looked for are a later write over it, a

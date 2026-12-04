@@ -280,3 +280,38 @@ bad_stored_into_with_write_barrier(VALUE obj)
     rb_ary_new();
     return p[0];
 }
+
+/* The write barrier on one path only, before a store to memory from malloc,
+ * which the GC does not look into. Reported (edge: the write barrier is not
+ * of the store). */
+long
+bad_write_barrier_before_store_on_one_path(VALUE obj, int c)
+{
+    VALUE v = rb_str_new_cstr("x");
+    if (c)
+        rb_gc_writebarrier(obj, v);
+    VALUE *m = malloc(sizeof(VALUE));
+    escape(m);
+    *m = v;
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    return p[0];
+}
+
+/* Stored to a field of a struct on the stack (not at its start), with a
+ * write barrier after. Reported (edge: a store to the stack does not count,
+ * its stores not being tracked). */
+long
+bad_stored_to_stack_with_write_barrier(VALUE obj)
+{
+    struct holder h;
+    escape(&h);
+    VALUE v = rb_str_new_cstr("x");
+    h.t = v;
+    rb_gc_writebarrier(obj, v);
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    long c = p[0];
+    escape(&h);
+    return c;
+}

@@ -1976,16 +1976,22 @@ public:
     // isWrittenBeforeLeaving)
     SaveAndRestore InCheck(CheckingWrites, true);
     auto IsKeptOwner = [&](Value *O) { return !freshSource(O); };
-    // rb_gc_writebarrier(owner, A), which RB_OBJ_WRITE calls after storing A
-    // into owner
-    auto HasWriteBarrier = [&]() {
+    // rb_gc_writebarrier(owner, A) after the store SI, which RB_OBJ_WRITE
+    // calls after storing A into owner (only when A is not a special
+    // constant, so that it does not post-dominate the store). The address
+    // is not checked to be in the owner, as it is often read from it
+    // (DATA_PTR(owner)), but a store to the stack does not count.
+    DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*C->getFunction());
+    auto HasWriteBarrierAfter = [&](StoreInst *SI) {
+      if (isa<AllocaInst>(getUnderlyingObject(SI->getPointerOperand())))
+        return false;
       for (Value *A : Aliases)
         for (User *U : A->users()) {
           auto *CB = dyn_cast<CallBase>(U);
           const Function *F = CB ? CB->getCalledFunction() : nullptr;
           if (F && F->getName() == "rb_gc_writebarrier" &&
               CB->arg_size() == 2 && CB->getArgOperand(1) == A &&
-              IsKeptOwner(CB->getArgOperand(0)))
+              DT.dominates(SI, CB) && IsKeptOwner(CB->getArgOperand(0)))
             return true;
         }
       return false;
@@ -1996,7 +2002,7 @@ public:
         if (auto *SI = dyn_cast<StoreInst>(U)) {
           if (SI->getValueOperand() == A &&
               (pointsToCallerMemory(SI->getPointerOperand(), ArgumentsKept) ||
-               HasWriteBarrier()))
+               HasWriteBarrierAfter(SI)))
             Writes.insert(SI);
         } else if (auto *CB = dyn_cast<CallBase>(U)) {
           // As the owner, it is new itself
