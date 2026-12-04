@@ -285,8 +285,9 @@ offset.
 A new object written, on every path from where it is made to the call, to
 where the GC finds it is not reported: a global variable (an atomic store
 too), memory the caller gives through a pointer argument, an object not new
-by `RB_OBJ_WRITE` (a store, not to the stack, with `rb_gc_writebarrier`
-naming the object on the paths after it), or
+by `RB_OBJ_WRITE` (a store, not to the stack, followed by a
+`rb_gc_writebarrier` naming the object that only paths through the store
+reach), or
 by `rb_ivar_set`, `rb_iv_set`, `rb_hash_aset`, `rb_ary_push`, `rb_ary_store`
 and `rb_const_set`, or one registered by `rb_gc_register_mark_object` and
 `rb_vm_register_global_object`. Not looked for are a later write over it, a
@@ -322,7 +323,7 @@ To measure the modes, the guards added by 33 past fixes of missing
 the core and the extensions. In this mode (linked), it reports 71 values, 49
 of them at the sites of those fixes, and finds 32 of the 33: the one missed,
 `source` in `pm_parse_string`, is kept by every caller now. By default, it
-reports 440 values linked, or 482 file by file, and finds all of them.
+reports 435 values linked, or 479 file by file, and finds all of them.
 
 ## Triaging reports
 
@@ -396,6 +397,13 @@ Missed reports:
   info, a function of the GC that is not an entry point of the GC
   implementation is decided from its body, which does not show that it frees
   objects. Inline assembly is taken not to trigger GC.
+- With `-gc-guard-check-fresh-only`, a store of `v` followed by a
+  `rb_gc_writebarrier` naming it is taken as `RB_OBJ_WRITE` even when some
+  paths from the store skip the barrier for another reason than `v` being a
+  special constant (as `RB_OBJ_WRITE` does), since the branches between them
+  are not looked at. The store is taken as not to the stack when the address
+  may be on the stack on some paths only (a phi or a select of the address of
+  a local variable and another one).
 
 False reports:
 
