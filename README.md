@@ -285,7 +285,7 @@ offset.
 A new object written, on every path from where it is made to the call, to
 where the GC finds it is not reported: a global variable (an atomic store
 too), memory the caller gives through a pointer argument, an object not new
-by `RB_OBJ_WRITE` (a store, not to the stack, followed by a
+by `RB_OBJ_WRITE` (a store, not to the stack on any path, followed by a
 `rb_gc_writebarrier` naming the object that only paths through the store
 reach), or
 by `rb_ivar_set`, `rb_iv_set`, `rb_hash_aset`, `rb_ary_push`, `rb_ary_store`
@@ -401,9 +401,7 @@ Missed reports:
   `rb_gc_writebarrier` naming it is taken as `RB_OBJ_WRITE` even when some
   paths from the store skip the barrier for another reason than `v` being a
   special constant (as `RB_OBJ_WRITE` does), since the branches between them
-  are not looked at. The store is taken as not to the stack when the address
-  may be on the stack on some paths only (a phi or a select of the address of
-  a local variable and another one).
+  are not looked at.
 
 False reports:
 

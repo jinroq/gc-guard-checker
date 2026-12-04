@@ -1983,10 +1983,13 @@ public:
     // calls after storing A into owner (only when A is not a special
     // constant, so that it does not post-dominate the store). The address
     // is not checked to be in the owner, as it is often read from it
-    // (DATA_PTR(owner)), but a store to the stack does not count.
+    // (DATA_PTR(owner)), but a store to the stack, on any path (the address
+    // chosen by a phi or a select), does not count.
     DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*C->getFunction());
     auto HasWriteBarrierAfter = [&](StoreInst *SI) {
-      if (isa<AllocaInst>(getUnderlyingObject(SI->getPointerOperand())))
+      SmallVector<const Value *, 4> Objects;
+      getUnderlyingObjects(SI->getPointerOperand(), Objects);
+      if (any_of(Objects, [](const Value *O) { return isa<AllocaInst>(O); }))
         return false;
       for (Value *A : Aliases)
         for (User *U : A->users()) {

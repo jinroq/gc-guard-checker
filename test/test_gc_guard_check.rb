@@ -320,7 +320,8 @@ class TestGCGuardCheck < Test::Unit::TestCase
   # variable, memory the caller gives, an object not new) is kept by that
   def test_fresh_values_written_to_where_gc_finds_them
     bad = %w[bad_set_as_ivar_of_given bad_set_as_ivar_of_new_object bad_stored_in_global_on_one_path
-             bad_stored_in_malloced bad_stored_into_with_write_barrier bad_stored_to_stack_with_write_barrier
+             bad_stored_in_malloced bad_stored_into_with_write_barrier
+             bad_stored_to_stack_or_object_with_write_barrier bad_stored_to_stack_with_write_barrier
              bad_write_barrier_before_store_on_one_path bad_write_barrier_only
              bad_written_to_field_of_new_object]
     ok = %w[ok_given_and_stored_in_global ok_made_and_stored_in_global_on_one_path ok_pushed

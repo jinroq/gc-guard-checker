@@ -315,3 +315,22 @@ bad_stored_to_stack_with_write_barrier(VALUE obj)
     escape(&h);
     return c;
 }
+
+/* Stored to a field of a struct on the stack or of the object, chosen by c,
+ * with a write barrier after. Reported (edge: an address on the stack on one
+ * path only counts as the stack). */
+long
+bad_stored_to_stack_or_object_with_write_barrier(VALUE obj, int c)
+{
+    struct holder h;
+    escape(&h);
+    VALUE v = rb_str_new_cstr("x");
+    VALUE *slot = c ? &h.t : &((struct holder *)obj)->t;
+    *slot = v;
+    rb_gc_writebarrier(obj, v);
+    const char *p = RSTRING_PTR(v);
+    rb_ary_new();
+    long r = p[0];
+    escape(&h);
+    return r;
+}
