@@ -235,6 +235,16 @@ flags (the SIMD implementations of BLAKE3) cannot be compiled by the script;
 they do not use the Ruby API. If the checker itself fails on a file, the
 reports are incomplete, so the script lists the file and exits with an error.
 
+To check a file of your own, compile it to IR as the script does and run the
+pass with `opt`. The reports are written to the standard output, where `opt`
+also writes the bitcode unless given `-disable-output`, so always give it:
+
+```sh
+clang -O2 -g -S -emit-llvm -I... foo.c -o foo.ll
+opt -load-pass-plugin=build/GCGuardCheck.so -passes=gc-guard-check \
+  -disable-output foo.ll
+```
+
 ### Reporting only new objects
 
 With `-gc-guard-check-fresh-only` (passed to `opt`), only the reports where
